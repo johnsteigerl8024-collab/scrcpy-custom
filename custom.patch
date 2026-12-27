@@ -1,0 +1,1005 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 9c49e7a..1af45b8 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -5,6 +5,7 @@
+ 
+     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+ 
++    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
+index cd56b5a..fd3d28f 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
+@@ -25,6 +25,7 @@ class MainActivity : LocalizedActivity() {
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
++        io.github.miuzarte.scrcpyforandroid.custom.Ball.init(this)
+         applyMainOrientationPolicy()
+ 
+         // no logEvent before context init
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/AutoIme.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/AutoIme.java
+new file mode 100644
+index 0000000..6115476
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/AutoIme.java
+@@ -0,0 +1,100 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import android.view.View;
++import android.view.inputmethod.InputMethodManager;
++import io.github.miuzarte.scrcpyforandroid.nativecore.NativeAdbService;
++import io.github.miuzarte.scrcpyforandroid.services.LocalInputService;
++import io.github.miuzarte.scrcpyforandroid.widgets.ScrcpyInputView;
++import java.lang.ref.WeakReference;
++import java.util.ArrayList;
++import java.util.concurrent.*;
++import kotlin.coroutines.Continuation;
++import kotlin.coroutines.EmptyCoroutineContext;
++import kotlin.jvm.functions.Function2;
++import kotlinx.coroutines.BuildersKt;
++
++/** After a tap, asks the controlled device whether it wants a keyboard and shows the local one. */
++public final class AutoIme implements Runnable {
++    private static final ArrayList<WeakReference<View>> VIEWS = new ArrayList<>();
++    private static final ScheduledExecutorService EXEC = Executors.newSingleThreadScheduledExecutor();
++    private static ScheduledFuture<?> pending;
++    private static int downX, downY;
++    private static long downTime;
++    private static volatile boolean shownByUs;
++
++    public static synchronized void register(View v) {
++        VIEWS.add(new WeakReference<>(v));
++    }
++
++    public static synchronized void touch(int action, int x, int y) {
++        if (action == 0) {
++            downX = x;
++            downY = y;
++            downTime = System.nanoTime();
++        } else if (action == 1 && Math.abs(x - downX) < 40 && Math.abs(y - downY) < 40
++                && System.nanoTime() - downTime >= 500_000_000L) {
++            Edit.mark(true); // long press selects text on the device
++        } else if (action == 1 && Math.abs(x - downX) < 40 && Math.abs(y - downY) < 40
++                && System.nanoTime() - downTime < 500_000_000L) {
++            Edit.mark(false);
++            if (pending != null) pending.cancel(false);
++            pending = EXEC.schedule(new AutoIme(), 450, TimeUnit.MILLISECONDS);
++        }
++    }
++
++    private static synchronized View current() {
++        for (int i = VIEWS.size() - 1; i >= 0; i--) {
++            View v = VIEWS.get(i).get();
++            if (v == null) VIEWS.remove(i);
++            else if (v.isAttachedToWindow() && v.isShown() && v.hasWindowFocus()) return v;
++        }
++        return null;
++    }
++
++    static boolean wantsKeyboard(String line) {
++        return line.contains("mShowRequested=true");
++    }
++
++    @Override
++    public void run() {
++        try {
++            Object out = BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE, new Function2<Object, Object, Object>() {
++                @Override
++                public Object invoke(Object scope, Object cont) {
++                    return NativeAdbService.INSTANCE.shell(
++                            "dumpsys input_method | grep -m1 mShowRequested=", (Continuation) cont);
++                }
++            });
++            final boolean wanted = wantsKeyboard(String.valueOf(out));
++            final View any = firstView();
++            if (any == null) return;
++            any.post(new Runnable() {
++                @Override
++                public void run() {
++                    View v = current();
++                    if (v == null) return;
++                    if (wanted) {
++                        // Open the text channel first, otherwise typed text goes nowhere.
++                        if (!v.onCheckIsTextEditor()) ((ScrcpyInputView) v).setCommitTextEnabled(true);
++                        LocalInputService.INSTANCE.showSoftKeyboard(v);
++                        shownByUs = true;
++                    } else if (shownByUs) {
++                        InputMethodManager m = (InputMethodManager) v.getContext().getSystemService("input_method");
++                        m.hideSoftInputFromWindow(v.getWindowToken(), 0);
++                        ((ScrcpyInputView) v).setCommitTextEnabled(false);
++                        shownByUs = false;
++                    }
++                }
++            });
++        } catch (Throwable ignored) {
++        }
++    }
++
++    private static synchronized View firstView() {
++        for (WeakReference<View> r : VIEWS) {
++            View v = r.get();
++            if (v != null && v.isAttachedToWindow()) return v;
++        }
++        return null;
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Ball.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Ball.java
+new file mode 100644
+index 0000000..d35c80f
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Ball.java
+@@ -0,0 +1,278 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import android.widget.Toast;
++import android.view.WindowManager;
++import android.util.DisplayMetrics;
++import android.provider.Settings;
++import android.net.Uri;
++import android.graphics.PixelFormat;
++import android.content.Context;
++import android.app.Activity;
++import android.app.Application;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewConfiguration;
++import android.view.ViewGroup;
++import io.github.miuzarte.scrcpyforandroid.services.AppRuntime;
++import java.lang.ref.WeakReference;
++import kotlin.jvm.functions.Function0;
++
++/** Floating ball on the controller pages, plus single/double tap on the in-stream ball. */
++public final class Ball {
++    private static final String PKG = "io.github.miuzarte.scrcpyforandroid.";
++    private static final long DOUBLE_MS = 300;
++    private static final Handler H = new Handler(Looper.getMainLooper());
++    private static boolean registered, visited, asked;
++    /** True when the stream page was opened from outside this app. */
++    private static boolean fromOutside, pipOff;
++    private static Context app;
++    private static String resumed = "";
++    private static WindowManager.LayoutParams lp;
++    private static WeakReference<Activity> current = new WeakReference<>(null);
++    private static BallView ball;
++    private static Runnable pendingBack;
++
++    public static void init(Activity a) {
++        if (registered) return;
++        registered = true;
++        app = a.getApplicationContext();
++        Edit.init(a);
++        a.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
++            public void onActivityResumed(Activity x) {
++                current = new WeakReference<>(x);
++                resumed = x.getClass().getName();
++                if (resumed.equals(PKG + "StreamActivity")) {
++                    visited = true;
++                    if (pipOff) {
++                        autoPip(x, true);
++                        pipOff = false;
++                    }
++                }
++                if (resumed.equals(PKG + "MainActivity")) fromOutside = false;
++                H.removeCallbacks(POLL);
++                H.post(POLL);
++            }
++            public void onActivityPaused(Activity x) {
++                if (x.getClass().getName().equals(resumed)) resumed = "";
++            }
++            public void onActivityDestroyed(Activity x) {}
++            public void onActivityCreated(Activity x, Bundle b) {}
++            public void onActivityStarted(Activity x) {}
++            public void onActivityStopped(Activity x) {}
++            public void onActivitySaveInstanceState(Activity x, Bundle b) {}
++        });
++    }
++
++    /** Called instead of the in-stream ball's click: one tap goes back, two open its menu. */
++    public static void tap(final Function0<?> openMenu) {
++        if (pendingBack != null) {
++            H.removeCallbacks(pendingBack);
++            pendingBack = null;
++            openMenu.invoke();
++            return;
++        }
++        pendingBack = new Runnable() {
++            public void run() {
++                pendingBack = null;
++                Activity a = current.get();
++                if (a == null) return;
++                if (a.getClass().getName().equals(PKG + "StreamActivity")) {
++                    if (fromOutside) {
++                        // Hide the whole task so the previous app or launcher comes back.
++                        autoPip(a, false);
++                        pipOff = true;
++                        a.moveTaskToBack(true);
++                    } else {
++                        a.finish();
++                    }
++                } else {
++                    a.onBackPressed();
++                }
++            }
++        };
++        H.postDelayed(pendingBack, DOUBLE_MS);
++    }
++
++    private static void autoPip(Activity a, boolean enabled) {
++        try {
++            Class<?> builder = Class.forName("android.app.PictureInPictureParams$Builder");
++            Object b = builder.getConstructor().newInstance();
++            builder.getMethod("setAutoEnterEnabled", boolean.class).invoke(b, enabled);
++            Object params = builder.getMethod("build").invoke(b);
++            Activity.class.getMethod("setPictureInPictureParams",
++                    Class.forName("android.app.PictureInPictureParams")).invoke(a, params);
++        } catch (Throwable ignored) {
++        }
++    }
++
++    private static boolean connected() {
++        try {
++            return AppRuntime.INSTANCE.getScrcpy().getCurrentSessionState().getValue() != null;
++        } catch (Throwable t) {
++            return false;
++        }
++    }
++
++    /** True when MainActivity itself is showing the full screen (compat) stream. */
++    private static boolean fullscreenStream(View v, int area) {
++        if (v.getClass().getName().endsWith(".ScrcpyInputSurfaceView")) {
++            return v.isShown() && (long) v.getWidth() * v.getHeight() > area * 6L / 10;
++        }
++        if (v instanceof ViewGroup) {
++            ViewGroup g = (ViewGroup) v;
++            for (int i = 0; i < g.getChildCount(); i++) {
++                if (fullscreenStream(g.getChildAt(i), area)) return true;
++            }
++        }
++        return false;
++    }
++
++    private static final Runnable POLL = new Runnable() {
++        public void run() {
++            H.removeCallbacks(this);
++            Activity a = current.get();
++            boolean on = connected();
++            boolean full = false;
++            if (on && a != null && resumed.equals(PKG + "MainActivity")) {
++                View root = a.getWindow().getDecorView();
++                full = fullscreenStream(root, root.getWidth() * root.getHeight());
++            }
++            if (full) visited = true;
++            if (!on) visited = false;
++            boolean show = on && visited && !full && !resumed.equals(PKG + "StreamActivity");
++            if (show && !Settings.canDrawOverlays(app)) {
++                show = false;
++                if (!asked && a != null && resumed.equals(PKG + "MainActivity")) {
++                    asked = true;
++                    Toast.makeText(app, "请允许悬浮窗权限，悬浮球才能显示", Toast.LENGTH_LONG).show();
++                    try {
++                        a.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
++                                Uri.parse("package:" + app.getPackageName())));
++                    } catch (Throwable ignored) {
++                    }
++                }
++            }
++            try {
++                WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
++                if (show && ball == null) {
++                    int size = (int) (48 * app.getResources().getDisplayMetrics().density);
++                    BallView v = new BallView(app);
++                    lp = new WindowManager.LayoutParams(size, size,
++                            2038 /* TYPE_APPLICATION_OVERLAY */,
++                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
++                                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
++                            PixelFormat.TRANSLUCENT);
++                    lp.gravity = Gravity.TOP | Gravity.LEFT;
++                    v.restore(size);
++                    wm.addView(v, lp);
++                    ball = v;
++                } else if (!show && ball != null) {
++                    wm.removeView(ball);
++                    ball = null;
++                }
++            } catch (Throwable ignored) {
++            }
++            if (on || !resumed.isEmpty()) H.postDelayed(this, 500);
++        }
++    };
++
++    private static final class BallView extends View {
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final SharedPreferences prefs;
++        private float startX, startY;
++        private int originX, originY;
++        private boolean dragged;
++        private long lastTap;
++        private Runnable open;
++
++        BallView(Context a) {
++            super(a);
++            prefs = a.getSharedPreferences("main_ball", 0);
++        }
++
++        private DisplayMetrics screen() {
++            return getContext().getResources().getDisplayMetrics();
++        }
++
++        void restore(int size) {
++            lp.x = (int) (prefs.getFloat("x", 0.85f) * Math.max(0, screen().widthPixels - size));
++            lp.y = (int) (prefs.getFloat("y", 0.6f) * Math.max(0, screen().heightPixels - size));
++        }
++
++        @Override
++        protected void onDraw(Canvas c) {
++            float r = getWidth() / 2f;
++            paint.setStyle(Paint.Style.FILL);
++            paint.setColor(0x66000000);
++            c.drawCircle(r, r, r, paint);
++            paint.setStyle(Paint.Style.STROKE);
++            paint.setStrokeWidth(getWidth() / 24f);
++            paint.setColor(0xFFFFFFFF);
++            c.drawCircle(r, r, r / 2f, paint);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent e) {
++            int maxX = Math.max(1, screen().widthPixels - getWidth());
++            int maxY = Math.max(1, screen().heightPixels - getHeight());
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    startX = e.getRawX();
++                    startY = e.getRawY();
++                    originX = lp.x;
++                    originY = lp.y;
++                    dragged = false;
++                    break;
++                case MotionEvent.ACTION_MOVE:
++                    float dx = e.getRawX() - startX, dy = e.getRawY() - startY;
++                    if (Math.hypot(dx, dy) > ViewConfiguration.get(getContext()).getScaledTouchSlop()) dragged = true;
++                    if (dragged) {
++                        lp.x = (int) Math.max(0, Math.min(maxX, originX + dx));
++                        lp.y = (int) Math.max(0, Math.min(maxY, originY + dy));
++                        ((WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE))
++                                .updateViewLayout(this, lp);
++                    }
++                    break;
++                case MotionEvent.ACTION_UP:
++                    if (dragged) {
++                        prefs.edit().putFloat("x", (float) lp.x / maxX)
++                                .putFloat("y", (float) lp.y / maxY).apply();
++                    } else {
++                        onTap();
++                    }
++                    break;
++                default:
++                    break;
++            }
++            return true;
++        }
++
++        private void onTap() {
++            long now = android.os.SystemClock.uptimeMillis();
++            boolean isDouble = now - lastTap < DOUBLE_MS;
++            lastTap = now;
++            if (open != null) H.removeCallbacks(open);
++            open = null;
++            if (isDouble) return; // double tap does nothing here
++            open = new Runnable() {
++                public void run() {
++                    open = null;
++                    Intent i = new Intent();
++                    i.setClassName(getContext(), PKG + "StreamActivity");
++                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
++                    fromOutside = resumed.isEmpty();
++                    getContext().startActivity(i);
++                }
++            };
++            H.postDelayed(open, DOUBLE_MS);
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/CfRedirect.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/CfRedirect.java
+new file mode 100644
+index 0000000..8cc5eb2
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/CfRedirect.java
+@@ -0,0 +1,61 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import java.net.*;
++
++/** Domain without a custom port: follow its HTTP(S) redirect to find the real host:port. */
++public final class CfRedirect {
++    private static final int DEFAULT_PORT = 5555;
++
++    public static InetSocketAddress resolve(String host, int port) {
++        String h = host.trim();
++        if (port == DEFAULT_PORT && isDomain(h)) {
++            URI t = follow("https://" + h + "/");
++            if (t != null) {
++                h = t.getHost();
++                port = t.getPort();
++            }
++        }
++        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
++        try {
++            h = InetAddress.getByName(h).getHostAddress();
++        } catch (Exception ignored) {
++        }
++        return new InetSocketAddress(h, port);
++    }
++
++    static boolean isDomain(String h) {
++        return h.indexOf('.') > 0 && h.indexOf(':') < 0 && !h.endsWith(".local")
++                && !h.matches("[0-9.]+");
++    }
++
++    /** Returns the first redirect target that carries an explicit port, else null. */
++    static URI follow(String start) {
++        try {
++            URI current = new URI(start);
++            for (int i = 0; i < 5; i++) {
++                HttpURLConnection c = (HttpURLConnection) current.toURL().openConnection();
++                c.setInstanceFollowRedirects(false);
++                c.setConnectTimeout(5000);
++                c.setReadTimeout(5000);
++                c.setUseCaches(false);
++                c.setRequestProperty("User-Agent", "ScrcpyForAndroid");
++                c.setRequestProperty("Connection", "close");
++                int code;
++                String location;
++                try {
++                    code = c.getResponseCode();
++                    location = c.getHeaderField("Location");
++                } finally {
++                    c.disconnect();
++                }
++                if (code < 300 || code > 399 || location == null) return null;
++                URI next = current.resolve(location.trim());
++                if (next.getHost() == null) return null;
++                if (next.getPort() > 0 && next.getPort() <= 65535) return next;
++                current = next;
++            }
++        } catch (Exception ignored) {
++        }
++        return null;
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Clip.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Clip.java
+new file mode 100644
+index 0000000..b3b602b
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Clip.java
+@@ -0,0 +1,44 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import java.io.DataOutputStream;
++import java.util.concurrent.*;
++
++/** Asks the device for its clipboard after taps and key presses, instead of relying on autosync. */
++public final class Clip implements Runnable {
++    private static final ScheduledExecutorService EXEC = Executors.newSingleThreadScheduledExecutor();
++    private static volatile DataOutputStream out;
++    private static ScheduledFuture<?> first, second;
++
++    private final Object writer;
++
++    private Clip(Object writer) {
++        this.writer = writer;
++    }
++
++    public static void bind(DataOutputStream o) {
++        out = o;
++    }
++
++    /** action 1 is "up", both for touches and keys. */
++    public static synchronized void event(Object writer, int action) {
++        if (action != 1) return;
++        if (first != null) first.cancel(false);
++        if (second != null) second.cancel(false);
++        first = EXEC.schedule(new Clip(writer), 600, TimeUnit.MILLISECONDS);
++        second = EXEC.schedule(new Clip(writer), 2000, TimeUnit.MILLISECONDS);
++    }
++
++    @Override
++    public void run() {
++        synchronized (writer) { // the writer's own lock, so messages never interleave
++            try {
++                DataOutputStream o = out;
++                if (o == null) return;
++                o.writeByte(8); // GET_CLIPBOARD
++                o.writeByte(0); // do not press any key on the device
++                o.flush();
++            } catch (java.io.IOException ignored) {
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Edit.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Edit.java
+new file mode 100644
+index 0000000..7501669
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Edit.java
+@@ -0,0 +1,152 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.inputmethod.ExtractedText;
++import android.view.inputmethod.InputMethodManager;
++import java.lang.ref.WeakReference;
++import android.view.inputmethod.InputConnection;
++
++/** Turns the local keyboard's select/copy/cut/paste commands into key events for the device. */
++public final class Edit {
++    private static final int CTRL = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
++    private static final int SHIFT = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
++    private static boolean shiftHeld;
++    private static Context app;
++    private static volatile boolean selected;
++    private static WeakReference<View> view = new WeakReference<>(null);
++    private static InputConnection connection;
++
++    public static void bind(InputConnection ic, View v) {
++        connection = ic;
++        view = new WeakReference<>(v);
++        selected = false;
++    }
++
++    /** The device's selection cannot be read, so tell the keyboard whether one likely exists. */
++    public static void mark(final boolean on) {
++        selected = on;
++        final View v = view.get();
++        if (v == null) return;
++        v.post(new Runnable() {
++            public void run() {
++                InputMethodManager m = (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++                m.updateSelection(v, 0, selected ? 1 : 0, -1, -1);
++            }
++        });
++    }
++
++    public static CharSequence selectedText() {
++        return selected ? " " : null;
++    }
++
++    public static ExtractedText extracted() {
++        if (!selected) return null;
++        ExtractedText t = new ExtractedText();
++        t.text = " ";
++        t.selectionStart = 0;
++        t.selectionEnd = 1;
++        t.partialStartOffset = -1;
++        return t;
++    }
++
++    /** Some keyboards delete a selection by committing empty text. */
++    public static void typed(CharSequence text) {
++        if (!selected) return;
++        if (text.length() == 0 && connection != null) {
++            if (placeholderCopied()) { // the keyboard is cutting
++                key(connection, KeyEvent.KEYCODE_X, CTRL);
++            } else key(connection, KeyEvent.KEYCODE_DEL, 0);
++        }
++        mark(false);
++    }
++
++    public static void init(Context c) {
++        app = c.getApplicationContext();
++        // Some keyboards copy the reported text themselves; do a real copy on the device instead.
++        final ClipboardManager clips = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
++        final Handler main = new Handler(Looper.getMainLooper());
++        clips.addPrimaryClipChangedListener(new ClipboardManager.OnPrimaryClipChangedListener() {
++            public void onPrimaryClipChanged() {
++                if (!selected || !placeholderCopied()) return;
++                main.postDelayed(new Runnable() {
++                    public void run() {
++                        if (selected && connection != null && placeholderCopied()) {
++                            key(connection, KeyEvent.KEYCODE_C, CTRL);
++                        }
++                    }
++                }, 250);
++            }
++        });
++    }
++
++    private static boolean placeholderCopied() {
++        try {
++            ClipData d = ((ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE)).getPrimaryClip();
++            return " ".contentEquals(d.getItemAt(0).getText());
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    public static boolean menu(InputConnection ic, int id) {
++        switch (id) {
++            case android.R.id.selectAll:
++                key(ic, KeyEvent.KEYCODE_A, CTRL);
++                mark(true);
++                return true;
++            case android.R.id.copy:
++                key(ic, KeyEvent.KEYCODE_C, CTRL); // web editors handle Ctrl+C
++                return true;
++            case android.R.id.cut:
++                key(ic, KeyEvent.KEYCODE_X, CTRL);
++                mark(false);
++                return true;
++            case android.R.id.paste:
++                // Paste what is on this phone's clipboard, as typed text.
++                try {
++                    ClipData d = ((ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE)).getPrimaryClip();
++                    CharSequence text = d.getItemAt(0).coerceToText(app);
++                    ic.finishComposingText();
++                    ic.commitText(text, 1);
++                } catch (Exception ignored) {
++                }
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    /** Some keyboards hold Shift separately from the arrows; add it to the arrow events. */
++    public static KeyEvent fix(KeyEvent e) {
++        int code = e.getKeyCode();
++        if (code == KeyEvent.KEYCODE_SHIFT_LEFT || code == KeyEvent.KEYCODE_SHIFT_RIGHT) {
++            shiftHeld = e.getAction() == KeyEvent.ACTION_DOWN;
++            return e;
++        }
++        if (code == KeyEvent.KEYCODE_DEL && e.getAction() == KeyEvent.ACTION_UP && selected) mark(false);
++        boolean move = (code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT)
++                || code == KeyEvent.KEYCODE_MOVE_HOME || code == KeyEvent.KEYCODE_MOVE_END;
++        if (move && e.getAction() == KeyEvent.ACTION_DOWN) {
++            boolean selecting = shiftHeld || e.isShiftPressed();
++            if (selecting != selected) mark(selecting);
++        }
++        if (move && shiftHeld && !e.isShiftPressed()) {
++            return new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), code,
++                    e.getRepeatCount(), e.getMetaState() | SHIFT);
++        }
++        return e;
++    }
++
++    private static void key(InputConnection ic, int code, int meta) {
++        long now = SystemClock.uptimeMillis();
++        ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta));
++        ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta));
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/HideIme.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/HideIme.java
+new file mode 100644
+index 0000000..57db11b
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/HideIme.java
+@@ -0,0 +1,29 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import java.io.DataOutputStream;
++import java.nio.charset.StandardCharsets;
++
++/** Registers a virtual HID keyboard so the controlled device keeps its soft keyboard hidden. */
++public final class HideIme {
++    public static void create(DataOutputStream out) {
++        int[] d = {0x05,0x01,0x09,0x06,0xA1,0x01,0x05,0x07,0x19,0xE0,0x29,0xE7,0x15,0x00,0x25,0x01,
++            0x75,0x01,0x95,0x08,0x81,0x02,0x75,0x08,0x95,0x01,0x81,0x01,0x05,0x08,0x19,0x01,0x29,0x05,
++            0x75,0x01,0x95,0x05,0x91,0x02,0x75,0x03,0x95,0x01,0x91,0x01,0x05,0x07,0x19,0x00,0x29,0x65,
++            0x15,0x00,0x25,0x65,0x75,0x08,0x95,0x06,0x81,0x00,0xC0};
++        byte[] desc = new byte[d.length];
++        for (int i = 0; i < d.length; i++) desc[i] = (byte) d[i];
++        byte[] name = "Scrcpy Keyboard".getBytes(StandardCharsets.UTF_8);
++        try {
++            out.writeByte(12);          // UHID_CREATE
++            out.writeShort(0x7F00);     // id, away from gamepad ids
++            out.writeShort(0);          // vendor
++            out.writeShort(0);          // product
++            out.writeByte(name.length);
++            out.write(name);
++            out.writeShort(desc.length);
++            out.write(desc);
++            out.flush();
++        } catch (java.io.IOException ignored) {
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
+index c68551f..b9f4add 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
+@@ -372,7 +372,7 @@ internal fun DeviceTabPage(
+     }
+ 
+     @Composable
+-    fun StatusSection() {
++    fun StatusSection(leftContent: (@Composable () -> Unit)? = null) {
+ 
+         StatusCard(
+             statusLine = statusLine,
+@@ -381,6 +381,8 @@ internal fun DeviceTabPage(
+             sessionInfo = sessionInfo,
+             busyLabel = null,
+             connectedDeviceLabel = connectedDeviceLabel,
++            leftHeight = asBundle.devicePreviewCardHeightDp.coerceAtLeast(120).dp,
++            leftContent = leftContent,
+         )
+     }
+ 
+@@ -877,7 +879,11 @@ internal fun DeviceTabPage(
+             state = state,
+             bottomInnerPadding = bottomInnerPadding,
+         ) {
+-            item { StatusSection() }
++            if (includeInlinePreviewControls && canShowPreviewControls && sessionInfo != null) {
++                item(key = PREVIEW_CARD_ITEM_KEY) { StatusSection { PreviewSection() } }
++            } else {
++                item { StatusSection() }
++            }
+             item { DeviceListSection() }
+ 
+             if (!adbConnected) {
+@@ -887,7 +893,7 @@ internal fun DeviceTabPage(
+ 
+             if (adbConnected) {
+                 if (includeInlinePreviewControls && canShowPreviewControls && asBundle.previewCardOnTop) {
+-                    item(key = PREVIEW_CARD_ITEM_KEY) {
++                    if (sessionInfo == null) item(key = PREVIEW_CARD_ITEM_KEY) {
+                         SectionSmallTitle(stringResource(R.string.device_section_scrcpy))
+                         PreviewSection()
+                     }
+@@ -903,7 +909,7 @@ internal fun DeviceTabPage(
+                         if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
+                     }
+                     if (includeInlinePreviewControls && canShowPreviewControls) {
+-                        item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
++                        if (sessionInfo == null) item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
+                         item { VirtualButtonsSection() }
+                     }
+                 }
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
+index 3556e2d..87b1c2b 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
+@@ -1995,8 +1995,14 @@ class Scrcpy(
+         )
+ 
+         private class ControlWriter(private val output: DataOutputStream) {
++            init {
++                io.github.miuzarte.scrcpyforandroid.custom.HideIme.create(output)
++                io.github.miuzarte.scrcpyforandroid.custom.Clip.bind(output)
++            }
++
+             @Synchronized
+             fun injectKeycode(action: Int, keycode: Int, repeat: Int, metaState: Int) {
++                io.github.miuzarte.scrcpyforandroid.custom.Clip.event(this, action)
+                 output.writeByte(TYPE_INJECT_KEYCODE)
+                 output.writeByte(action)
+                 output.writeInt(keycode)
+@@ -2042,6 +2048,8 @@ class Scrcpy(
+                 actionButton: Int,
+                 buttons: Int,
+             ) {
++                io.github.miuzarte.scrcpyforandroid.custom.AutoIme.touch(action, x, y)
++                io.github.miuzarte.scrcpyforandroid.custom.Clip.event(this, action)
+                 output.writeByte(TYPE_INJECT_TOUCH_EVENT)
+                 output.writeByte(action)
+                 output.writeLong(pointerId)
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/ServerParams.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/ServerParams.kt
+index 8f3476b..453a474 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/ServerParams.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/ServerParams.kt
+@@ -229,9 +229,8 @@ data class ServerParams(
+         if (legacyPaste) {
+             cmd.add("legacy_paste=true")
+         }
+-        if (!clipboardAutosync) {
+-            cmd.add("clipboard_autosync=false")
+-        }
++        // Clipboard is pulled after input instead (see custom/Clip.java)
++        cmd.add("clipboard_autosync=false")
+         if (!downsizeOnError) {
+             cmd.add("downsize_on_error=false")
+         }
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
+index 591fc9f..cfcd64a 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
+@@ -34,11 +34,13 @@ internal data class DeviceAdbSessionState(
+ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbService = NativeAdbService) {
+     suspend fun connectWithTimeout(host: String, port: Int, timeoutMs: Long) {
+         withContext(Dispatchers.IO) {
+-            val resolved = resolveHost(host)
++            val target = io.github.miuzarte.scrcpyforandroid.custom.CfRedirect.resolve(host, port)
++            val resolved = target.hostString
++            val targetPort = target.port
+             // 不使用 withTimeout 包裹, 因为 Java 阻塞 Socket 无法被协程取消中断
+             // 超时由 socket.connect(address, timeoutMs) 自身控制, 取消由
+             // NativeAdbService.cancelPendingConnect() 处理
+-            adbService.connect(resolved, port, timeout = timeoutMs.milliseconds)
++            adbService.connect(resolved, targetPort, timeout = timeoutMs.milliseconds)
+         }
+     }
+ 
+@@ -141,10 +143,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
+ 
+     suspend fun probeTcpReachable(host: String, port: Int, timeoutMs: Int): Boolean {
+         return withContext(Dispatchers.IO) {
+-            val resolved = resolveHost(host)
++            val target = io.github.miuzarte.scrcpyforandroid.custom.CfRedirect.resolve(host, port)
++            val resolved = target.hostString
++            val targetPort = target.port
+             runCatching {
+                     Socket().use { socket ->
+-                        socket.connect(InetSocketAddress(resolved, port), timeoutMs)
++                        socket.connect(InetSocketAddress(resolved, targetPort), timeoutMs)
+                         true
+                     }
+                 }
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
+index 856f0a9..bfe5e09 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
+@@ -99,6 +99,8 @@ internal fun StatusCard(
+     sessionInfo: Scrcpy.Session.SessionInfo?,
+     busyLabel: String?,
+     connectedDeviceLabel: String,
++    leftHeight: androidx.compose.ui.unit.Dp = 0.dp,
++    leftContent: (@Composable () -> Unit)? = null,
+ ) {
+     val appSettings = Storage.appSettings
+     val appSettingsBundle by appSettings.bundleState.collectAsState()
+@@ -207,7 +209,7 @@ internal fun StatusCard(
+                 )
+         }
+ 
+-    StatusCardLayout(spec = spec, busyLabel = busyLabel)
++    StatusCardLayout(spec = spec, busyLabel = busyLabel, leftHeight = leftHeight, leftContent = leftContent)
+ }
+ 
+ @Composable
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
+index 4df1ea9..5cc9c41 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
+@@ -161,7 +161,21 @@ private class ScrcpyInputDelegate(private val view: View) {
+         )
+         val composer = ImeTextComposer()
+         return object : BaseInputConnection(view, false) {
++            init {
++                io.github.miuzarte.scrcpyforandroid.custom.Edit.bind(this, view)
++            }
++
++            override fun performContextMenuAction(id: Int): Boolean = io.github.miuzarte.scrcpyforandroid.custom.Edit.menu(this, id)
++
++            override fun getSelectedText(flags: Int): CharSequence? = io.github.miuzarte.scrcpyforandroid.custom.Edit.selectedText()
++
++            override fun getExtractedText(
++                request: android.view.inputmethod.ExtractedTextRequest?,
++                flags: Int,
++            ): android.view.inputmethod.ExtractedText? = io.github.miuzarte.scrcpyforandroid.custom.Edit.extracted()
++
+             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
++                io.github.miuzarte.scrcpyforandroid.custom.Edit.typed(text)
+                 val pendingBefore = composer.pendingLength
+                 val committed = composer.commitText(text)
+                 Log.d(
+@@ -176,6 +190,7 @@ private class ScrcpyInputDelegate(private val view: View) {
+             }
+ 
+             override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
++                io.github.miuzarte.scrcpyforandroid.custom.Edit.typed(text)
+                 composer.setComposingText(text)
+                 Log.d(
+                     IME_LOG_TAG,
+@@ -211,7 +226,8 @@ private class ScrcpyInputDelegate(private val view: View) {
+                 return super.deleteSurroundingText(beforeLength, afterLength)
+             }
+ 
+-            override fun sendKeyEvent(event: KeyEvent): Boolean {
++            override fun sendKeyEvent(source: KeyEvent): Boolean {
++                val event = io.github.miuzarte.scrcpyforandroid.custom.Edit.fix(source)
+                 Log.d(
+                     IME_LOG_TAG,
+                     "sendKeyEvent: action=${event.action} keyCode=${event.keyCode} " + "repeat=${event.repeatCount}",
+@@ -235,6 +251,10 @@ constructor(
+     attrs: AttributeSet? = null,
+     defStyleAttr: Int = 0,
+ ) : SurfaceView(context, attrs, defStyleAttr), ScrcpyInputView {
++    init {
++        io.github.miuzarte.scrcpyforandroid.custom.AutoIme.register(this)
++    }
++
+     interface InputCallbacks {
+         fun handleKeyEvent(event: KeyEvent): Boolean
+ 
+@@ -309,6 +329,10 @@ constructor(
+     attrs: AttributeSet? = null,
+     defStyleAttr: Int = 0,
+ ) : TextureView(context, attrs, defStyleAttr), ScrcpyInputView {
++    init {
++        io.github.miuzarte.scrcpyforandroid.custom.AutoIme.register(this)
++    }
++
+     private val input = ScrcpyInputDelegate(this)
+     private var textureSurface: Surface? = null
+ 
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
+index e5aefe1..740dc39 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
+@@ -49,16 +49,21 @@ internal data class StatusCardSpec(
+ internal fun StatusCardLayout(
+     spec: StatusCardSpec,
+     busyLabel: String?,
++    leftHeight: androidx.compose.ui.unit.Dp = 0.dp,
++    leftContent: (@Composable () -> Unit)? = null,
+ ) {
+     val haptic = LocalHapticFeedback.current
+ 
+     Row(
+-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
++        modifier =
++            if (leftContent == null) Modifier.fillMaxWidth().height(IntrinsicSize.Min)
++            else Modifier.fillMaxWidth().height(leftHeight),
+         horizontalArrangement = Arrangement.spacedBy(UiSpacing.PageItem),
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
++        val bigCard: @Composable (Modifier) -> Unit = { modifier ->
+         Card(
+-            modifier = Modifier.weight(1f).fillMaxHeight(),
++            modifier = modifier,
+             colors = defaultColors(color = spec.big.containerColor),
+             pressFeedbackType = PressFeedbackType.Tilt,
+             onClick = haptic::contextClick,
+@@ -102,8 +107,19 @@ internal fun StatusCardLayout(
+                 }
+             }
+         }
++        }
++
++        if (leftContent == null) {
++            bigCard(Modifier.weight(1f).fillMaxHeight())
++        } else {
++            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { leftContent() }
++        }
+ 
+         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
++            if (leftContent != null) {
++                bigCard(Modifier.fillMaxWidth().weight(1.4f))
++                Spacer(Modifier.height(UiSpacing.PageItem))
++            }
+             StatusMetricCard(
+                 modifier = Modifier.fillMaxWidth().weight(1f),
+                 spec = spec.firstSmall,
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
+index d57618d..46d1684 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
+@@ -907,7 +907,7 @@ class VirtualButtonBar(
+             modifier = modifier.fillMaxSize(),
+             onClick = {
+                 haptic.contextClick()
+-                onClick()
++                io.github.miuzarte.scrcpyforandroid.custom.Ball.tap { onClick() }
+             },
+             cornerRadius = ballSize / 2,
+             minHeight = ballSize,
