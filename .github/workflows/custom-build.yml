@@ -1,0 +1,53 @@
+name: custom-build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      RELEASE_STORE_FILE: /tmp/release.jks
+      RELEASE_STORE_PASSWORD: android
+      RELEASE_KEY_ALIAS: key
+      RELEASE_KEY_PASSWORD: android
+    steps:
+      - name: Get upstream source (v0.8.6)
+        uses: actions/checkout@v4
+        with:
+          repository: Miuzarte/ScrcpyForAndroid
+          ref: f55cbc2ffb2c1eba4aac728b595ca3e707f30514
+          submodules: true
+          fetch-depth: 0
+
+      - name: Get my patch
+        uses: actions/checkout@v4
+        with:
+          path: _mine
+
+      - name: Apply patch
+        run: git apply _mine/custom.patch && rm -rf _mine
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: gradle
+
+      - name: Install NDK
+        run: |
+          v=$(sed -n 's/^libcxx[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)
+          sm=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager | sort | tail -n1)
+          yes | "$sm" --install "ndk;$v" > /dev/null
+
+      - name: Signing key
+        run: echo "${{ secrets.SIGNING_KEY_BASE64 }}" | base64 -d > "$RELEASE_STORE_FILE"
+
+      - name: Build arm64 APK
+        run: chmod +x gradlew && ./gradlew assembleRelease -PabiList=arm64-v8a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: app/build/outputs/apk/release/*.apk
