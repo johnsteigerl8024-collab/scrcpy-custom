@@ -770,105 +770,33 @@ index cad7695..614f515 100644
                              .forEach { (name, repo) ->
                                  ArrowPreference(
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index c68551f..e33cb93 100644
+index bcad629..255f608 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-@@ -122,8 +122,33 @@ internal fun DeviceTabScreen(
-         Box(modifier = Modifier.fillMaxSize()) {
-             Scaffold(
-                 topBar = {
-+                    // No title bar: only keep the content clear of the status bar.
-                     BlurredBar(backdrop = blurBackdrop) {
--                        val topAppBarColor = if (blurActive) Color.Transparent else colorScheme.surface
-+                        Box(
-+                            Modifier.fillMaxWidth()
-+                                .background(if (blurActive) Color.Transparent else colorScheme.surface)
-+                                .statusBarsPadding()
-+                        )
-+                    }
-+                }
-+            ) { pagePadding ->
-+                Box(modifier = if (blurActive) Modifier.layerBackdrop(blurBackdrop) else Modifier) {
-+                    DeviceTabPage(
-+                        viewModel = viewModel,
-+                        contentPadding = pagePadding,
-+                        scrollBehavior = scrollBehavior,
-+                        bottomInnerPadding = bottomInnerPadding,
-+                        twoPaneSideToggleRequest = twoPaneSideToggleRequest,
-+                        onPreviewGestureLockChanged = onPreviewGestureLockChanged,
-+                        onOpenFullscreenCompat = onOpenFullscreenCompat,
-+                        onCompactTopAppBarChanged = { useCompactTopAppBar = it },
-+                        onTwoPaneSideActionChanged = { visible, onLeft ->
-+                            showTwoPaneSideAction = visible
-+                            configPanelOnLeft = onLeft
-+                        },
-+                    )
-+                }
-+            }
-                         val topAppBarActions: @Composable RowScope.() -> Unit = {
-                             if (showTwoPaneSideAction) {
-                                 AdaptiveTopAppBarIconButton(
-@@ -146,32 +171,15 @@ internal fun DeviceTabScreen(
-                                 contentDescription = stringResource(R.string.cd_more),
+@@ -149,7 +149,7 @@ internal fun DeviceTabScreen(
                              )
                          }
--                        AdaptiveTopAppBar(
+                         AdaptiveTopAppBar(
 -                            title = stringResource(R.string.device_title),
--                            compact = useCompactTopAppBar,
--                            color = topAppBarColor,
--                            actions = topAppBarActions,
--                            scrollBehavior = scrollBehavior,
--                        )
--                    }
--                }
--            ) { pagePadding ->
--                Box(modifier = if (blurActive) Modifier.layerBackdrop(blurBackdrop) else Modifier) {
--                    DeviceTabPage(
--                        viewModel = viewModel,
--                        contentPadding = pagePadding,
--                        scrollBehavior = scrollBehavior,
--                        bottomInnerPadding = bottomInnerPadding,
--                        twoPaneSideToggleRequest = twoPaneSideToggleRequest,
--                        onPreviewGestureLockChanged = onPreviewGestureLockChanged,
--                        onOpenFullscreenCompat = onOpenFullscreenCompat,
--                        onCompactTopAppBarChanged = { useCompactTopAppBar = it },
--                        onTwoPaneSideActionChanged = { visible, onLeft ->
--                            showTwoPaneSideAction = visible
--                            configPanelOnLeft = onLeft
--                        },
--                    )
--                }
-+            // the menu button now floats over the top right corner
-+            Row(
-+                modifier =
-+                    Modifier.align(androidx.compose.ui.Alignment.TopEnd)
-+                        .statusBarsPadding()
-+                        .padding(top = 8.dp, end = 16.dp),
-+                horizontalArrangement = Arrangement.spacedBy(8.dp),
-+            ) {
-+                topAppBarActions()
-             }
-             AdaptiveTopAppBarMenuHost(
-                 show = showMenu,
-@@ -372,7 +380,7 @@ internal fun DeviceTabPage(
++                            title = "",
+                             compact = useCompactTopAppBar,
+                             color = topAppBarColor,
+                             actions = topAppBarActions,
+@@ -390,11 +390,11 @@ internal fun DeviceTabPage(
      }
  
      @Composable
 -    fun StatusSection() {
 +    fun StatusSection(leftContent: (@Composable () -> Unit)? = null) {
- 
-         StatusCard(
-             statusLine = statusLine,
-@@ -381,6 +389,8 @@ internal fun DeviceTabPage(
-             sessionInfo = sessionInfo,
-             busyLabel = null,
-             connectedDeviceLabel = connectedDeviceLabel,
-+            leftHeight = asBundle.devicePreviewCardHeightDp.coerceAtLeast(120).dp,
-+            leftContent = leftContent,
-         )
+         val state =
+             sessionInfo?.let { DeviceStatusCardState.Streaming(it) }
+                 ?: if (adbConnected) DeviceStatusCardState.Connected(connectedDeviceLabel) else DeviceStatusCardState.Disconnected
+-        DeviceStatusCard(state)
++        DeviceStatusCard(state, asBundle.devicePreviewCardHeightDp.coerceAtLeast(120).dp, leftContent)
      }
  
-@@ -523,6 +533,10 @@ internal fun DeviceTabPage(
+     @Composable
+@@ -536,6 +536,10 @@ internal fun DeviceTabPage(
          DeviceTileList(
              devices = savedShortcuts,
              currentTarget = currentTarget,
@@ -876,10 +804,10 @@ index c68551f..e33cb93 100644
 +                if (sessionInfo != null) viewModel.stopScrcpy() else viewModel.startScrcpy()
 +            },
 +            sessionStarted = sessionInfo != null,
+             resolvedAddresses = lastResolved,
              isConnected = { device ->
                  adbConnected && currentTarget?.let { device.matchesAddress(it) } == true
-             },
-@@ -646,6 +660,9 @@ internal fun DeviceTabPage(
+@@ -622,6 +626,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -889,7 +817,7 @@ index c68551f..e33cb93 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -762,6 +779,9 @@ internal fun DeviceTabPage(
+@@ -739,6 +746,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -899,23 +827,7 @@ index c68551f..e33cb93 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -776,8 +796,9 @@ internal fun DeviceTabPage(
-     }
- 
-     @Composable
--    fun VirtualButtonsSection(modifier: Modifier = Modifier) {
-+    fun VirtualButtonsSection(modifier: Modifier = Modifier, enabled: Boolean = true) {
-         VirtualButtonCard(
-+            enabled = enabled,
-             busy = busy,
-             outsideActions = virtualButtonLayout.first,
-             moreActions = virtualButtonLayout.second,
-@@ -873,11 +894,26 @@ internal fun DeviceTabPage(
-         LazyColumn(
-             modifier = modifier,
-             contentPadding = contentPadding,
--            scrollBehavior = scrollBehavior,
-+            scrollBehavior = null, // there is no collapsing title bar to drive
+@@ -856,14 +866,27 @@ internal fun DeviceTabPage(
              state = state,
              bottomInnerPadding = bottomInnerPadding,
          ) {
@@ -928,7 +840,7 @@ index c68551f..e33cb93 100644
 +                        else
 +                            top.yukonga.miuix.kmp.basic.Card(Modifier.fillMaxSize()) {
 +                                androidx.compose.foundation.layout.Box(
-+                                    Modifier.fillMaxSize().background(Color.Black)
++                                    Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)
 +                                )
 +                            }
 +                    }
@@ -938,30 +850,25 @@ index c68551f..e33cb93 100644
 +            }
              item { DeviceListSection() }
  
-             if (!adbConnected) {
-@@ -887,11 +923,6 @@ internal fun DeviceTabPage(
- 
-             if (adbConnected) {
-                 if (includeInlinePreviewControls && canShowPreviewControls && asBundle.previewCardOnTop) {
--                    item(key = PREVIEW_CARD_ITEM_KEY) {
--                        SectionSmallTitle(stringResource(R.string.device_section_scrcpy))
--                        PreviewSection()
--                    }
--                    item { VirtualButtonsSection() }
-                     item {
-                         if (sessionInfo == null) ProfilesTabRow()
-                         if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
-@@ -902,10 +933,6 @@ internal fun DeviceTabPage(
-                         if (sessionInfo == null) ProfilesTabRow()
-                         if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
-                     }
--                    if (includeInlinePreviewControls && canShowPreviewControls) {
--                        item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
--                        item { VirtualButtonsSection() }
--                    }
+             val previewVisible = adbConnected && includeInlinePreviewControls && canShowPreviewControls
+             if (previewVisible && asBundle.previewCardOnTop) {
+                 item { SectionSmallTitle(stringResource(R.string.device_section_scrcpy)) }
+-                item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
+-                item { VirtualButtonsSection() }
+                 item {
+                     if (sessionInfo == null) ProfilesTabRow()
+                     if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
+@@ -874,10 +897,6 @@ internal fun DeviceTabPage(
+                     if (sessionInfo == null) ProfilesTabRow()
+                     if (adbConnected && useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
                  }
+-                if (previewVisible) {
+-                    item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
+-                    item { VirtualButtonsSection() }
+-                }
              }
  
+             if (!asBundle.hideDeviceLogs && EventLogger.hasLogs()) {
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
 index 3556e2d..87b1c2b 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
@@ -1007,11 +914,11 @@ index 8f3476b..453a474 100644
              cmd.add("downsize_on_error=false")
          }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-index 591fc9f..29b7e8f 100644
+index 5989128..f91128d 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-@@ -34,11 +34,16 @@ internal data class DeviceAdbSessionState(
- internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbService = NativeAdbService) {
+@@ -46,11 +46,16 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
+ 
      suspend fun connectWithTimeout(host: String, port: Int, timeoutMs: Long) {
          withContext(Dispatchers.IO) {
 -            val resolved = resolveHost(host)
@@ -1029,7 +936,7 @@ index 591fc9f..29b7e8f 100644
          }
      }
  
-@@ -141,10 +146,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
+@@ -211,10 +216,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
  
      suspend fun probeTcpReachable(host: String, port: Int, timeoutMs: Int): Boolean {
          return withContext(Dispatchers.IO) {
@@ -1044,46 +951,45 @@ index 591fc9f..29b7e8f 100644
                          true
                      }
                  }
-diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
-index 856f0a9..cf928d0 100644
---- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
-+++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
-@@ -99,6 +99,8 @@ internal fun StatusCard(
-     sessionInfo: Scrcpy.Session.SessionInfo?,
-     busyLabel: String?,
-     connectedDeviceLabel: String,
-+    leftHeight: androidx.compose.ui.unit.Dp = 0.dp,
-+    leftContent: (@Composable () -> Unit)? = null,
- ) {
-     val appSettings = Storage.appSettings
-     val appSettingsBundle by appSettings.bundleState.collectAsState()
-@@ -207,7 +209,7 @@ internal fun StatusCard(
-                 )
-         }
- 
--    StatusCardLayout(spec = spec, busyLabel = busyLabel)
-+    StatusCardLayout(spec = spec, busyLabel = busyLabel, leftHeight = leftHeight, leftContent = leftContent)
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAddressResolver.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAddressResolver.kt
+index 9d2e6be..9dcc627 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAddressResolver.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAddressResolver.kt
+@@ -36,6 +36,10 @@ internal class DeviceAddressResolver {
+         address: DeviceAddress.Direct,
+         timeoutMs: Long,
+     ): List<ResolvedEndpoint> {
++        if (!address.isLocalHost) {
++            val target = io.github.miuzarte.scrcpyforandroid.custom.CfRedirect.resolve(address.host, address.port)
++            if (target.port != address.port) return listOf(ResolvedEndpoint(target.hostString, target.port))
++        }
+         val addresses =
+             if (address.isLocalHost) {
+                 AdbMdns.resolveLocalHost(address.host, timeoutMs)
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceStatusCard.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceStatusCard.kt
+index c4d09ab..4d298cd 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceStatusCard.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceStatusCard.kt
+@@ -25,8 +25,12 @@ internal sealed interface DeviceStatusCardState {
  }
  
  @Composable
-@@ -420,6 +422,7 @@ internal fun VirtualButtonCard(
-     onAction: (VirtualButtonAction) -> Unit,
-     passwordChildren: List<DropdownItem>? = null,
-     popupBottomPadding: Dp = 0.dp,
-+    enabled: Boolean = true,
- ) {
-     val bar =
-         remember(outsideActions, moreActions) {
-@@ -431,7 +434,7 @@ internal fun VirtualButtonCard(
+-internal fun DeviceStatusCard(state: DeviceStatusCardState) {
+-    StatusCardLayout(spec = deviceStatusCardSpec(state))
++internal fun DeviceStatusCard(
++    state: DeviceStatusCardState,
++    leftHeight: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
++    leftContent: (@Composable () -> Unit)? = null,
++) {
++    StatusCardLayout(spec = deviceStatusCardSpec(state), leftHeight = leftHeight, leftContent = leftContent)
+ }
  
-     Card(modifier = modifier) {
-         bar.Preview(
--            enabled = true,
-+            enabled = enabled,
-             showText = showText,
-             onAction = { if (!busy) onAction(it) },
-             passwordChildren = passwordChildren,
-@@ -464,6 +467,7 @@ internal fun ConfigPanel(
+ @Composable
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
+index c50f27f..e721fc3 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
+@@ -294,6 +294,7 @@ internal fun ConfigPanel(
      showFullscreenAction: Boolean = false,
      onOpenFullscreen: () -> Unit = {},
      reverseSideActions: Boolean = false,
@@ -1091,16 +997,15 @@ index 856f0a9..cf928d0 100644
  ) {
      val haptic = LocalHapticFeedback.current
      val taskScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-@@ -675,6 +679,8 @@ internal fun ConfigPanel(
-             enabled = !busy && !adbConnecting,
+@@ -505,6 +506,7 @@ internal fun ConfigPanel(
+             enabled = deviceConnected && !busy && !adbConnecting,
          )
  
-+        // no empty strip once the only button has moved to the device tile
 +        if (!(stopOnTile && !isQuickConnected && !showFullscreenAction))
          Row(
              modifier = Modifier.fillMaxWidth().padding(all = UiSpacing.ContentVertical),
              horizontalArrangement = Arrangement.spacedBy(UiSpacing.Medium),
-@@ -702,7 +708,7 @@ internal fun ConfigPanel(
+@@ -532,7 +534,7 @@ internal fun ConfigPanel(
  
              @Composable
              fun MainButton() {
@@ -1109,8 +1014,8 @@ index 856f0a9..cf928d0 100644
                      TextButton(
                          text = stringResource(R.string.button_start),
                          onClick = {
-@@ -713,7 +719,7 @@ internal fun ConfigPanel(
-                         enabled = !busy,
+@@ -543,7 +545,7 @@ internal fun ConfigPanel(
+                         enabled = deviceConnected && !busy,
                          colors = ButtonDefaults.textButtonColorsPrimary(),
                      )
 -                if (sessionStarted)
@@ -1118,7 +1023,7 @@ index 856f0a9..cf928d0 100644
                      TextButton(
                          text = stringResource(R.string.button_stop),
                          onClick = {
-@@ -1130,6 +1136,8 @@ internal fun DeviceTile(
+@@ -809,6 +811,8 @@ internal fun DeviceTile(
      onEditorSave: (DeviceShortcut) -> Unit,
      onEditorDelete: () -> Unit,
      onEditorCancel: () -> Unit,
@@ -1127,16 +1032,13 @@ index 856f0a9..cf928d0 100644
  ) {
      val haptic = LocalHapticFeedback.current
      val scrcpyProfilesState by Storage.scrcpyProfiles.state.collectAsState()
-@@ -1268,6 +1276,21 @@ internal fun DeviceTile(
+@@ -968,6 +972,18 @@ internal fun DeviceTile(
                          colors = ButtonDefaults.textButtonColors(),
                      )
                  } else {
 +                    if (isConnected && onStartStop != null) {
 +                        TextButton(
-+                            text =
-+                                stringResource(
-+                                    if (sessionStarted) R.string.button_stop else R.string.button_start
-+                                ),
++                            text = stringResource(if (sessionStarted) R.string.button_stop else R.string.button_start),
 +                            onClick = {
 +                                haptic.contextClick()
 +                                onStartStop()
@@ -1149,7 +1051,7 @@ index 856f0a9..cf928d0 100644
                      TextButton(
                          text = stringResource(if (!isConnected) R.string.button_connect else R.string.button_disconnect),
                          onClick = onAction,
-@@ -1414,6 +1437,8 @@ internal fun DeviceTileList(
+@@ -1123,6 +1139,8 @@ internal fun DeviceTileList(
      onEditorSave: (DeviceShortcut, DeviceShortcut) -> Unit,
      onEditorDelete: (DeviceShortcut) -> Unit,
      onEditorCancel: () -> Unit,
@@ -1158,7 +1060,7 @@ index 856f0a9..cf928d0 100644
  ) {
      Column(
          modifier = Modifier.fillMaxWidth(),
-@@ -1437,6 +1462,8 @@ internal fun DeviceTileList(
+@@ -1147,6 +1165,8 @@ internal fun DeviceTileList(
                  onEditorSave = { updated -> onEditorSave(device, updated) },
                  onEditorDelete = { onEditorDelete(device) },
                  onEditorCancel = onEditorCancel,
@@ -1234,16 +1136,19 @@ index 4df1ea9..5cc9c41 100644
      private var textureSurface: Surface? = null
  
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
-index e5aefe1..740dc39 100644
+index 24769b4..7a92ad1 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
-@@ -49,16 +49,21 @@ internal data class StatusCardSpec(
- internal fun StatusCardLayout(
-     spec: StatusCardSpec,
-     busyLabel: String?,
+@@ -46,16 +46,23 @@ internal data class StatusCardSpec(
+ )
+ 
+ @Composable
+-internal fun StatusCardLayout(spec: StatusCardSpec) {
++internal fun StatusCardLayout(
++    spec: StatusCardSpec,
 +    leftHeight: androidx.compose.ui.unit.Dp = 0.dp,
 +    leftContent: (@Composable () -> Unit)? = null,
- ) {
++) {
      val haptic = LocalHapticFeedback.current
  
      Row(
@@ -1261,7 +1166,7 @@ index e5aefe1..740dc39 100644
              colors = defaultColors(color = spec.big.containerColor),
              pressFeedbackType = PressFeedbackType.Tilt,
              onClick = haptic::contextClick,
-@@ -102,8 +107,19 @@ internal fun StatusCardLayout(
+@@ -91,8 +98,19 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
                  }
              }
          }
