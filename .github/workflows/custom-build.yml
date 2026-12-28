@@ -13,11 +13,11 @@ jobs:
       RELEASE_KEY_ALIAS: key
       RELEASE_KEY_PASSWORD: android
     steps:
-      - name: Get upstream source (v0.8.6)
+      - name: Get upstream source (v0.9.0)
         uses: actions/checkout@v4
         with:
           repository: Miuzarte/ScrcpyForAndroid
-          ref: f55cbc2ffb2c1eba4aac728b595ca3e707f30514
+          ref: bc5d5136ea0c7df37ffd5395adc9441c98f07af5
           submodules: true
           fetch-depth: 0
 
