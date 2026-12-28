@@ -723,7 +723,7 @@ index 0000000..57db11b
 +    }
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index c68551f..b9f4add 100644
+index c68551f..4cf297e 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 @@ -372,7 +372,7 @@ internal fun DeviceTabPage(
@@ -744,37 +744,93 @@ index c68551f..b9f4add 100644
          )
      }
  
-@@ -877,7 +879,11 @@ internal fun DeviceTabPage(
+@@ -523,6 +525,7 @@ internal fun DeviceTabPage(
+         DeviceTileList(
+             devices = savedShortcuts,
+             currentTarget = currentTarget,
++            onStop = if (sessionInfo != null) ({ viewModel.stopScrcpy(); Unit }) else null,
+             isConnected = { device ->
+                 adbConnected && currentTarget?.let { device.matchesAddress(it) } == true
+             },
+@@ -646,6 +649,9 @@ internal fun DeviceTabPage(
+             onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
+             onStart = viewModel::startScrcpy,
+             onStop = viewModel::stopScrcpy,
++            stopOnTile =
++                adbConnected &&
++                    savedShortcuts.any { saved -> currentTarget?.let { saved.matchesAddress(it) } == true },
+             sessionInfo = sessionInfo,
+             // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
+             onDisconnect =
+@@ -762,6 +768,9 @@ internal fun DeviceTabPage(
+             onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
+             onStart = viewModel::startScrcpy,
+             onStop = viewModel::stopScrcpy,
++            stopOnTile =
++                adbConnected &&
++                    savedShortcuts.any { saved -> currentTarget?.let { saved.matchesAddress(it) } == true },
+             sessionInfo = sessionInfo,
+             // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
+             onDisconnect =
+@@ -776,8 +785,9 @@ internal fun DeviceTabPage(
+     }
+ 
+     @Composable
+-    fun VirtualButtonsSection(modifier: Modifier = Modifier) {
++    fun VirtualButtonsSection(modifier: Modifier = Modifier, enabled: Boolean = true) {
+         VirtualButtonCard(
++            enabled = enabled,
+             busy = busy,
+             outsideActions = virtualButtonLayout.first,
+             moreActions = virtualButtonLayout.second,
+@@ -877,7 +887,23 @@ internal fun DeviceTabPage(
              state = state,
              bottomInnerPadding = bottomInnerPadding,
          ) {
 -            item { StatusSection() }
-+            if (includeInlinePreviewControls && canShowPreviewControls && sessionInfo != null) {
-+                item(key = PREVIEW_CARD_ITEM_KEY) { StatusSection { PreviewSection() } }
++            if (includeInlinePreviewControls) {
++                // Device screen and buttons stay on the page, connected or not.
++                item(key = PREVIEW_CARD_ITEM_KEY) {
++                    StatusSection {
++                        if (sessionInfo != null && canShowPreviewControls) PreviewSection()
++                        else
++                            top.yukonga.miuix.kmp.basic.Card(Modifier.fillMaxSize()) {
++                                androidx.compose.foundation.layout.Box(
++                                    Modifier.fillMaxSize().background(Color.Black)
++                                )
++                            }
++                    }
++                }
++                item { VirtualButtonsSection(enabled = sessionInfo != null) }
 +            } else {
 +                item { StatusSection() }
 +            }
              item { DeviceListSection() }
  
              if (!adbConnected) {
-@@ -887,7 +893,7 @@ internal fun DeviceTabPage(
+@@ -887,11 +913,6 @@ internal fun DeviceTabPage(
  
              if (adbConnected) {
                  if (includeInlinePreviewControls && canShowPreviewControls && asBundle.previewCardOnTop) {
 -                    item(key = PREVIEW_CARD_ITEM_KEY) {
-+                    if (sessionInfo == null) item(key = PREVIEW_CARD_ITEM_KEY) {
-                         SectionSmallTitle(stringResource(R.string.device_section_scrcpy))
-                         PreviewSection()
-                     }
-@@ -903,7 +909,7 @@ internal fun DeviceTabPage(
+-                        SectionSmallTitle(stringResource(R.string.device_section_scrcpy))
+-                        PreviewSection()
+-                    }
+-                    item { VirtualButtonsSection() }
+                     item {
+                         if (sessionInfo == null) ProfilesTabRow()
+                         if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
+@@ -902,10 +923,6 @@ internal fun DeviceTabPage(
+                         if (sessionInfo == null) ProfilesTabRow()
                          if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
                      }
-                     if (includeInlinePreviewControls && canShowPreviewControls) {
+-                    if (includeInlinePreviewControls && canShowPreviewControls) {
 -                        item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
-+                        if (sessionInfo == null) item(key = PREVIEW_CARD_ITEM_KEY) { PreviewSection() }
-                         item { VirtualButtonsSection() }
-                     }
+-                        item { VirtualButtonsSection() }
+-                    }
                  }
+             }
+ 
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
 index 3556e2d..87b1c2b 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/scrcpy/Scrcpy.kt
@@ -855,7 +911,7 @@ index 591fc9f..cfcd64a 100644
                      }
                  }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
-index 856f0a9..bfe5e09 100644
+index 856f0a9..aa25d1b 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
 @@ -99,6 +99,8 @@ internal fun StatusCard(
@@ -876,6 +932,92 @@ index 856f0a9..bfe5e09 100644
  }
  
  @Composable
+@@ -420,6 +422,7 @@ internal fun VirtualButtonCard(
+     onAction: (VirtualButtonAction) -> Unit,
+     passwordChildren: List<DropdownItem>? = null,
+     popupBottomPadding: Dp = 0.dp,
++    enabled: Boolean = true,
+ ) {
+     val bar =
+         remember(outsideActions, moreActions) {
+@@ -431,7 +434,7 @@ internal fun VirtualButtonCard(
+ 
+     Card(modifier = modifier) {
+         bar.Preview(
+-            enabled = true,
++            enabled = enabled,
+             showText = showText,
+             onAction = { if (!busy) onAction(it) },
+             passwordChildren = passwordChildren,
+@@ -464,6 +467,7 @@ internal fun ConfigPanel(
+     showFullscreenAction: Boolean = false,
+     onOpenFullscreen: () -> Unit = {},
+     reverseSideActions: Boolean = false,
++    stopOnTile: Boolean = false,
+ ) {
+     val haptic = LocalHapticFeedback.current
+     val taskScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+@@ -675,6 +679,8 @@ internal fun ConfigPanel(
+             enabled = !busy && !adbConnecting,
+         )
+ 
++        // no empty strip once the only button has moved to the device tile
++        if (!(stopOnTile && sessionStarted && !isQuickConnected && !showFullscreenAction))
+         Row(
+             modifier = Modifier.fillMaxWidth().padding(all = UiSpacing.ContentVertical),
+             horizontalArrangement = Arrangement.spacedBy(UiSpacing.Medium),
+@@ -713,7 +719,7 @@ internal fun ConfigPanel(
+                         enabled = !busy,
+                         colors = ButtonDefaults.textButtonColorsPrimary(),
+                     )
+-                if (sessionStarted)
++                if (sessionStarted && !stopOnTile)
+                     TextButton(
+                         text = stringResource(R.string.button_stop),
+                         onClick = {
+@@ -1130,6 +1136,7 @@ internal fun DeviceTile(
+     onEditorSave: (DeviceShortcut) -> Unit,
+     onEditorDelete: () -> Unit,
+     onEditorCancel: () -> Unit,
++    onStop: (() -> Unit)? = null,
+ ) {
+     val haptic = LocalHapticFeedback.current
+     val scrcpyProfilesState by Storage.scrcpyProfiles.state.collectAsState()
+@@ -1268,6 +1275,18 @@ internal fun DeviceTile(
+                         colors = ButtonDefaults.textButtonColors(),
+                     )
+                 } else {
++                    if (isConnected && onStop != null) {
++                        TextButton(
++                            text = stringResource(R.string.button_stop),
++                            onClick = {
++                                haptic.contextClick()
++                                onStop()
++                            },
++                            enabled = actionEnabled,
++                            colors = ButtonDefaults.textButtonColors(),
++                        )
++                        Spacer(Modifier.width(UiSpacing.Medium))
++                    }
+                     TextButton(
+                         text = stringResource(if (!isConnected) R.string.button_connect else R.string.button_disconnect),
+                         onClick = onAction,
+@@ -1414,6 +1433,7 @@ internal fun DeviceTileList(
+     onEditorSave: (DeviceShortcut, DeviceShortcut) -> Unit,
+     onEditorDelete: (DeviceShortcut) -> Unit,
+     onEditorCancel: () -> Unit,
++    onStop: (() -> Unit)? = null,
+ ) {
+     Column(
+         modifier = Modifier.fillMaxWidth(),
+@@ -1437,6 +1457,7 @@ internal fun DeviceTileList(
+                 onEditorSave = { updated -> onEditorSave(device, updated) },
+                 onEditorDelete = { onEditorDelete(device) },
+                 onEditorCancel = onEditorCancel,
++                onStop = onStop,
+             )
+         }
+     }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
 index 4df1ea9..5cc9c41 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
@@ -991,9 +1133,18 @@ index e5aefe1..740dc39 100644
                  modifier = Modifier.fillMaxWidth().weight(1f),
                  spec = spec.firstSmall,
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
-index d57618d..46d1684 100644
+index d57618d..58ef18f 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
+@@ -583,7 +583,7 @@ class VirtualButtonBar(
+             colors =
+                 ButtonDefaults.buttonColors(
+                     color = colorScheme.primary,
+-                    disabledColor = colorScheme.primary.copy(alpha = 0.35f),
++                    disabledColor = androidx.compose.ui.graphics.Color(0xFFBDBDBD),
+                 ),
+             insideMargin = PaddingValues(0.dp),
+         ) {
 @@ -907,7 +907,7 @@ class VirtualButtonBar(
              modifier = modifier.fillMaxSize(),
              onClick = {
