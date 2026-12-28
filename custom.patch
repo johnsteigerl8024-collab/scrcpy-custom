@@ -722,11 +722,135 @@ index 0000000..57db11b
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt
+index cad7695..614f515 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt
+@@ -369,7 +369,7 @@ private fun AboutContent(
+                             },
+                             onClick = {
+                                 haptic.contextClick()
+-                                context.startActivity(Intent(Intent.ACTION_VIEW, AppUpdateChecker.REPO_URL.toUri()))
++                                context.startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/johnsteigerl8024-collab/scrcpy-custom".toUri()))
+                             },
+                         )
+                         ArrowPreference(
+@@ -394,31 +394,10 @@ private fun AboutContent(
+                             },
+                         )
+                     }
+-                    AboutCard {
+-                        ArrowPreference(
+-                            title = "License",
+-                            endActions = {
+-                                Text(
+-                                    text = "Apache-2.0",
+-                                    fontSize = textStyles.body2.fontSize,
+-                                    color = colorScheme.onSurfaceVariantActions,
+-                                )
+-                            },
+-                            onClick = {
+-                                haptic.contextClick()
+-                                context.startActivity(
+-                                    Intent(
+-                                        Intent.ACTION_VIEW,
+-                                        "https://www.apache.org/licenses/LICENSE-2.0.txt".toUri(),
+-                                    )
+-                                )
+-                            },
+-                        )
+-                    }
+                     AboutCard {
+                         listOf(
+-                                Pair("Miuix", "https://github.com/compose-miuix-ui/miuix"),
+-                                Pair("scrcpy", "https://github.com/Genymobile/scrcpy"),
++                                Pair("Commit changes", "https://github.com/johnsteigerl8024-collab/scrcpy-custom/upload/main"),
++                                Pair("Run workflow", "https://github.com/johnsteigerl8024-collab/scrcpy-custom/actions/workflows/custom-build.yml"),
+                             )
+                             .forEach { (name, repo) ->
+                                 ArrowPreference(
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index c68551f..fba9c3b 100644
+index c68551f..e33cb93 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-@@ -372,7 +372,7 @@ internal fun DeviceTabPage(
+@@ -122,8 +122,33 @@ internal fun DeviceTabScreen(
+         Box(modifier = Modifier.fillMaxSize()) {
+             Scaffold(
+                 topBar = {
++                    // No title bar: only keep the content clear of the status bar.
+                     BlurredBar(backdrop = blurBackdrop) {
+-                        val topAppBarColor = if (blurActive) Color.Transparent else colorScheme.surface
++                        Box(
++                            Modifier.fillMaxWidth()
++                                .background(if (blurActive) Color.Transparent else colorScheme.surface)
++                                .statusBarsPadding()
++                        )
++                    }
++                }
++            ) { pagePadding ->
++                Box(modifier = if (blurActive) Modifier.layerBackdrop(blurBackdrop) else Modifier) {
++                    DeviceTabPage(
++                        viewModel = viewModel,
++                        contentPadding = pagePadding,
++                        scrollBehavior = scrollBehavior,
++                        bottomInnerPadding = bottomInnerPadding,
++                        twoPaneSideToggleRequest = twoPaneSideToggleRequest,
++                        onPreviewGestureLockChanged = onPreviewGestureLockChanged,
++                        onOpenFullscreenCompat = onOpenFullscreenCompat,
++                        onCompactTopAppBarChanged = { useCompactTopAppBar = it },
++                        onTwoPaneSideActionChanged = { visible, onLeft ->
++                            showTwoPaneSideAction = visible
++                            configPanelOnLeft = onLeft
++                        },
++                    )
++                }
++            }
+                         val topAppBarActions: @Composable RowScope.() -> Unit = {
+                             if (showTwoPaneSideAction) {
+                                 AdaptiveTopAppBarIconButton(
+@@ -146,32 +171,15 @@ internal fun DeviceTabScreen(
+                                 contentDescription = stringResource(R.string.cd_more),
+                             )
+                         }
+-                        AdaptiveTopAppBar(
+-                            title = stringResource(R.string.device_title),
+-                            compact = useCompactTopAppBar,
+-                            color = topAppBarColor,
+-                            actions = topAppBarActions,
+-                            scrollBehavior = scrollBehavior,
+-                        )
+-                    }
+-                }
+-            ) { pagePadding ->
+-                Box(modifier = if (blurActive) Modifier.layerBackdrop(blurBackdrop) else Modifier) {
+-                    DeviceTabPage(
+-                        viewModel = viewModel,
+-                        contentPadding = pagePadding,
+-                        scrollBehavior = scrollBehavior,
+-                        bottomInnerPadding = bottomInnerPadding,
+-                        twoPaneSideToggleRequest = twoPaneSideToggleRequest,
+-                        onPreviewGestureLockChanged = onPreviewGestureLockChanged,
+-                        onOpenFullscreenCompat = onOpenFullscreenCompat,
+-                        onCompactTopAppBarChanged = { useCompactTopAppBar = it },
+-                        onTwoPaneSideActionChanged = { visible, onLeft ->
+-                            showTwoPaneSideAction = visible
+-                            configPanelOnLeft = onLeft
+-                        },
+-                    )
+-                }
++            // the menu button now floats over the top right corner
++            Row(
++                modifier =
++                    Modifier.align(androidx.compose.ui.Alignment.TopEnd)
++                        .statusBarsPadding()
++                        .padding(top = 8.dp, end = 16.dp),
++                horizontalArrangement = Arrangement.spacedBy(8.dp),
++            ) {
++                topAppBarActions()
+             }
+             AdaptiveTopAppBarMenuHost(
+                 show = showMenu,
+@@ -372,7 +380,7 @@ internal fun DeviceTabPage(
      }
  
      @Composable
@@ -735,7 +859,7 @@ index c68551f..fba9c3b 100644
  
          StatusCard(
              statusLine = statusLine,
-@@ -381,6 +381,8 @@ internal fun DeviceTabPage(
+@@ -381,6 +389,8 @@ internal fun DeviceTabPage(
              sessionInfo = sessionInfo,
              busyLabel = null,
              connectedDeviceLabel = connectedDeviceLabel,
@@ -744,7 +868,7 @@ index c68551f..fba9c3b 100644
          )
      }
  
-@@ -523,6 +525,10 @@ internal fun DeviceTabPage(
+@@ -523,6 +533,10 @@ internal fun DeviceTabPage(
          DeviceTileList(
              devices = savedShortcuts,
              currentTarget = currentTarget,
@@ -755,7 +879,7 @@ index c68551f..fba9c3b 100644
              isConnected = { device ->
                  adbConnected && currentTarget?.let { device.matchesAddress(it) } == true
              },
-@@ -646,6 +652,9 @@ internal fun DeviceTabPage(
+@@ -646,6 +660,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -765,7 +889,7 @@ index c68551f..fba9c3b 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -762,6 +771,9 @@ internal fun DeviceTabPage(
+@@ -762,6 +779,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -775,7 +899,7 @@ index c68551f..fba9c3b 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -776,8 +788,9 @@ internal fun DeviceTabPage(
+@@ -776,8 +796,9 @@ internal fun DeviceTabPage(
      }
  
      @Composable
@@ -786,13 +910,18 @@ index c68551f..fba9c3b 100644
              busy = busy,
              outsideActions = virtualButtonLayout.first,
              moreActions = virtualButtonLayout.second,
-@@ -877,7 +890,23 @@ internal fun DeviceTabPage(
+@@ -873,11 +894,26 @@ internal fun DeviceTabPage(
+         LazyColumn(
+             modifier = modifier,
+             contentPadding = contentPadding,
+-            scrollBehavior = scrollBehavior,
++            scrollBehavior = null, // there is no collapsing title bar to drive
              state = state,
              bottomInnerPadding = bottomInnerPadding,
          ) {
 -            item { StatusSection() }
 +            if (includeInlinePreviewControls) {
-+                // Device screen and buttons stay on the page, connected or not.
++                // The device screen stays on the page, connected or not.
 +                item(key = PREVIEW_CARD_ITEM_KEY) {
 +                    StatusSection {
 +                        if (sessionInfo != null && canShowPreviewControls) PreviewSection()
@@ -804,14 +933,13 @@ index c68551f..fba9c3b 100644
 +                            }
 +                    }
 +                }
-+                item { VirtualButtonsSection(enabled = sessionInfo != null) }
 +            } else {
 +                item { StatusSection() }
 +            }
              item { DeviceListSection() }
  
              if (!adbConnected) {
-@@ -887,11 +916,6 @@ internal fun DeviceTabPage(
+@@ -887,11 +923,6 @@ internal fun DeviceTabPage(
  
              if (adbConnected) {
                  if (includeInlinePreviewControls && canShowPreviewControls && asBundle.previewCardOnTop) {
@@ -823,7 +951,7 @@ index c68551f..fba9c3b 100644
                      item {
                          if (sessionInfo == null) ProfilesTabRow()
                          if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
-@@ -902,10 +926,6 @@ internal fun DeviceTabPage(
+@@ -902,10 +933,6 @@ internal fun DeviceTabPage(
                          if (sessionInfo == null) ProfilesTabRow()
                          if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
                      }
