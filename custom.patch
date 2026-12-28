@@ -723,7 +723,7 @@ index 0000000..57db11b
 +    }
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index c68551f..4cf297e 100644
+index c68551f..fba9c3b 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 @@ -372,7 +372,7 @@ internal fun DeviceTabPage(
@@ -744,15 +744,18 @@ index c68551f..4cf297e 100644
          )
      }
  
-@@ -523,6 +525,7 @@ internal fun DeviceTabPage(
+@@ -523,6 +525,10 @@ internal fun DeviceTabPage(
          DeviceTileList(
              devices = savedShortcuts,
              currentTarget = currentTarget,
-+            onStop = if (sessionInfo != null) ({ viewModel.stopScrcpy(); Unit }) else null,
++            onStartStop = {
++                if (sessionInfo != null) viewModel.stopScrcpy() else viewModel.startScrcpy()
++            },
++            sessionStarted = sessionInfo != null,
              isConnected = { device ->
                  adbConnected && currentTarget?.let { device.matchesAddress(it) } == true
              },
-@@ -646,6 +649,9 @@ internal fun DeviceTabPage(
+@@ -646,6 +652,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -762,7 +765,7 @@ index c68551f..4cf297e 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -762,6 +768,9 @@ internal fun DeviceTabPage(
+@@ -762,6 +771,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -772,7 +775,7 @@ index c68551f..4cf297e 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -776,8 +785,9 @@ internal fun DeviceTabPage(
+@@ -776,8 +788,9 @@ internal fun DeviceTabPage(
      }
  
      @Composable
@@ -783,7 +786,7 @@ index c68551f..4cf297e 100644
              busy = busy,
              outsideActions = virtualButtonLayout.first,
              moreActions = virtualButtonLayout.second,
-@@ -877,7 +887,23 @@ internal fun DeviceTabPage(
+@@ -877,7 +890,23 @@ internal fun DeviceTabPage(
              state = state,
              bottomInnerPadding = bottomInnerPadding,
          ) {
@@ -808,7 +811,7 @@ index c68551f..4cf297e 100644
              item { DeviceListSection() }
  
              if (!adbConnected) {
-@@ -887,11 +913,6 @@ internal fun DeviceTabPage(
+@@ -887,11 +916,6 @@ internal fun DeviceTabPage(
  
              if (adbConnected) {
                  if (includeInlinePreviewControls && canShowPreviewControls && asBundle.previewCardOnTop) {
@@ -820,7 +823,7 @@ index c68551f..4cf297e 100644
                      item {
                          if (sessionInfo == null) ProfilesTabRow()
                          if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
-@@ -902,10 +923,6 @@ internal fun DeviceTabPage(
+@@ -902,10 +926,6 @@ internal fun DeviceTabPage(
                          if (sessionInfo == null) ProfilesTabRow()
                          if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
                      }
@@ -876,10 +879,10 @@ index 8f3476b..453a474 100644
              cmd.add("downsize_on_error=false")
          }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-index 591fc9f..cfcd64a 100644
+index 591fc9f..29b7e8f 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-@@ -34,11 +34,13 @@ internal data class DeviceAdbSessionState(
+@@ -34,11 +34,16 @@ internal data class DeviceAdbSessionState(
  internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbService = NativeAdbService) {
      suspend fun connectWithTimeout(host: String, port: Int, timeoutMs: Long) {
          withContext(Dispatchers.IO) {
@@ -892,10 +895,13 @@ index 591fc9f..cfcd64a 100644
              // NativeAdbService.cancelPendingConnect() 处理
 -            adbService.connect(resolved, port, timeout = timeoutMs.milliseconds)
 +            adbService.connect(resolved, targetPort, timeout = timeoutMs.milliseconds)
++            // MIUI blocks the shell from reading the clipboard while this setting is on.
++            // A failure here must not fail the connection.
++            runCatching { adbService.shell("settings put secure mi_lab_ai_clipboard_enable 0") }
          }
      }
  
-@@ -141,10 +143,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
+@@ -141,10 +146,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
  
      suspend fun probeTcpReachable(host: String, port: Int, timeoutMs: Int): Boolean {
          return withContext(Dispatchers.IO) {
@@ -911,7 +917,7 @@ index 591fc9f..cfcd64a 100644
                      }
                  }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
-index 856f0a9..aa25d1b 100644
+index 856f0a9..cf928d0 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/DeviceWidgets.kt
 @@ -99,6 +99,8 @@ internal fun StatusCard(
@@ -962,10 +968,19 @@ index 856f0a9..aa25d1b 100644
          )
  
 +        // no empty strip once the only button has moved to the device tile
-+        if (!(stopOnTile && sessionStarted && !isQuickConnected && !showFullscreenAction))
++        if (!(stopOnTile && !isQuickConnected && !showFullscreenAction))
          Row(
              modifier = Modifier.fillMaxWidth().padding(all = UiSpacing.ContentVertical),
              horizontalArrangement = Arrangement.spacedBy(UiSpacing.Medium),
+@@ -702,7 +708,7 @@ internal fun ConfigPanel(
+ 
+             @Composable
+             fun MainButton() {
+-                if (!sessionStarted)
++                if (!sessionStarted && !stopOnTile)
+                     TextButton(
+                         text = stringResource(R.string.button_start),
+                         onClick = {
 @@ -713,7 +719,7 @@ internal fun ConfigPanel(
                          enabled = !busy,
                          colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -975,24 +990,28 @@ index 856f0a9..aa25d1b 100644
                      TextButton(
                          text = stringResource(R.string.button_stop),
                          onClick = {
-@@ -1130,6 +1136,7 @@ internal fun DeviceTile(
+@@ -1130,6 +1136,8 @@ internal fun DeviceTile(
      onEditorSave: (DeviceShortcut) -> Unit,
      onEditorDelete: () -> Unit,
      onEditorCancel: () -> Unit,
-+    onStop: (() -> Unit)? = null,
++    onStartStop: (() -> Unit)? = null,
++    sessionStarted: Boolean = false,
  ) {
      val haptic = LocalHapticFeedback.current
      val scrcpyProfilesState by Storage.scrcpyProfiles.state.collectAsState()
-@@ -1268,6 +1275,18 @@ internal fun DeviceTile(
+@@ -1268,6 +1276,21 @@ internal fun DeviceTile(
                          colors = ButtonDefaults.textButtonColors(),
                      )
                  } else {
-+                    if (isConnected && onStop != null) {
++                    if (isConnected && onStartStop != null) {
 +                        TextButton(
-+                            text = stringResource(R.string.button_stop),
++                            text =
++                                stringResource(
++                                    if (sessionStarted) R.string.button_stop else R.string.button_start
++                                ),
 +                            onClick = {
 +                                haptic.contextClick()
-+                                onStop()
++                                onStartStop()
 +                            },
 +                            enabled = actionEnabled,
 +                            colors = ButtonDefaults.textButtonColors(),
@@ -1002,19 +1021,21 @@ index 856f0a9..aa25d1b 100644
                      TextButton(
                          text = stringResource(if (!isConnected) R.string.button_connect else R.string.button_disconnect),
                          onClick = onAction,
-@@ -1414,6 +1433,7 @@ internal fun DeviceTileList(
+@@ -1414,6 +1437,8 @@ internal fun DeviceTileList(
      onEditorSave: (DeviceShortcut, DeviceShortcut) -> Unit,
      onEditorDelete: (DeviceShortcut) -> Unit,
      onEditorCancel: () -> Unit,
-+    onStop: (() -> Unit)? = null,
++    onStartStop: (() -> Unit)? = null,
++    sessionStarted: Boolean = false,
  ) {
      Column(
          modifier = Modifier.fillMaxWidth(),
-@@ -1437,6 +1457,7 @@ internal fun DeviceTileList(
+@@ -1437,6 +1462,8 @@ internal fun DeviceTileList(
                  onEditorSave = { updated -> onEditorSave(device, updated) },
                  onEditorDelete = { onEditorDelete(device) },
                  onEditorCancel = onEditorCancel,
-+                onStop = onStop,
++                onStartStop = onStartStop,
++                sessionStarted = sessionStarted,
              )
          }
      }
