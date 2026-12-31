@@ -41,6 +41,17 @@ jobs:
           sm=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager | sort | tail -n1)
           yes | "$sm" --install "ndk;$v" > /dev/null
 
+      - name: Bundle EasyTier core
+        run: |
+          curl -fsSL -o et.zip https://github.com/EasyTier/EasyTier/releases/download/v2.7.2/easytier-linux-aarch64-v2.7.2.zip
+          echo "61e122eb92a778f8128629ebf4e606ba9f16adf1ca734e0b8a120cef0cd22234  et.zip" | sha256sum -c
+          unzip -j et.zip '*/easytier-core' -d etbin
+          sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl
+          upx -d etbin/easytier-core
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp etbin/easytier-core app/src/main/jniLibs/arm64-v8a/libeasytiercore.so
+          rm -rf et.zip etbin
+
       - name: Signing key
         run: echo "${{ secrets.SIGNING_KEY_BASE64 }}" | base64 -d > "$RELEASE_STORE_FILE"
 
