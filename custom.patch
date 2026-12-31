@@ -1,5 +1,21 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index db55e8c..aebf56b 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -102,6 +102,11 @@ android {
+     }
+ 
+     packaging {
++        jniLibs {
++            // easytier-core is executed as a program: it must be extracted and left untouched
++            useLegacyPackaging = true
++            keepDebugSymbols += "**/libeasytiercore.so"
++        }
+         resources {
+             excludes +=
+                 listOf(
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 9c49e7a..1af45b8 100644
+index 9c49e7a..38f1c23 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -5,6 +5,7 @@
@@ -10,15 +26,27 @@ index 9c49e7a..1af45b8 100644
      <uses-permission android:name="android.permission.INTERNET" />
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
      <uses-permission android:name="android.permission.WAKE_LOCK" />
+@@ -70,6 +71,10 @@
+             </intent-filter>
+         </receiver>
+ 
++        <activity
++            android:name=".custom.EasyTierActivity"
++            android:exported="false"
++            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+     </application>
+ 
+ </manifest>
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
-index cd56b5a..fd3d28f 100644
+index cd56b5a..246a6f1 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/MainActivity.kt
-@@ -25,6 +25,7 @@ class MainActivity : LocalizedActivity() {
+@@ -25,6 +25,8 @@ class MainActivity : LocalizedActivity() {
  
      override fun onCreate(savedInstanceState: Bundle?) {
          super.onCreate(savedInstanceState)
 +        io.github.miuzarte.scrcpyforandroid.custom.Ball.init(this)
++        io.github.miuzarte.scrcpyforandroid.custom.EasyTier.autoStart(this)
          applyMainOrientationPolicy()
  
          // no logEvent before context init
@@ -529,6 +557,277 @@ index 0000000..b3b602b
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
+new file mode 100644
+index 0000000..f1a4bbb
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
+@@ -0,0 +1,161 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.widget.Toast;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.InputStreamReader;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.URI;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Runs the official easytier-core without a TUN device or VpnService. Only the configured
++ * device ports are forwarded, on 127.0.0.1, so nothing else on the phone is affected.
++ */
++public final class EasyTier {
++    private static final int FIRST_LOCAL_PORT = 15600;
++    private static final Map<String, Integer> FORWARDS = new HashMap<>();
++    private static final StringBuilder LOG = new StringBuilder();
++    private static Process process;
++    private static boolean starting;
++
++    public static SharedPreferences prefs(Context c) {
++        return c.getSharedPreferences("easytier", Context.MODE_PRIVATE);
++    }
++
++    public static synchronized boolean isRunning() {
++        if (process == null) return false;
++        try {
++            process.exitValue();
++            return false;
++        } catch (IllegalThreadStateException stillAlive) {
++            return true;
++        }
++    }
++
++    public static synchronized String log() {
++        return LOG.toString();
++    }
++
++    private static synchronized void append(String line) {
++        LOG.append(line).append('\n');
++        if (LOG.length() > 8000) LOG.delete(0, LOG.length() - 8000);
++    }
++
++    /** Address to really connect to for a device address. */
++    public static synchronized InetSocketAddress map(String host, int port) {
++        Integer local = FORWARDS.get(host + ":" + port);
++        return local != null && isRunning()
++                ? new InetSocketAddress("127.0.0.1", local)
++                : new InetSocketAddress(host, port);
++    }
++
++    public static void autoStart(Context c) {
++        if (prefs(c).getBoolean("enabled", false)) start(c);
++    }
++
++    public static synchronized void stop(Context c) {
++        prefs(c).edit().putBoolean("enabled", false).apply();
++        if (process != null) process.destroy();
++        process = null;
++        FORWARDS.clear();
++    }
++
++    public static synchronized void start(Context context) {
++        final Context c = context.getApplicationContext();
++        if (starting || isRunning()) return;
++        final SharedPreferences p = prefs(c);
++        final String name = p.getString("name", "").trim();
++        final String peers = p.getString("peers", "").trim();
++        final String devices = p.getString("devices", "").trim();
++        if (name.isEmpty() || peers.isEmpty() || devices.isEmpty()) {
++            toast(c, "请先在 EasyTier 设置里填写网络名称、节点地址和被控端虚拟 IP");
++            return;
++        }
++        starting = true;
++        new Thread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    launch(c, p, name, peers, devices);
++                } catch (Exception e) {
++                    append("启动失败: " + e);
++                    toast(c, "EasyTier 启动失败：" + e.getMessage());
++                } finally {
++                    synchronized (EasyTier.class) {
++                        starting = false;
++                    }
++                }
++            }
++        }).start();
++    }
++
++    private static void launch(Context c, SharedPreferences p, String name, String peers, String devices)
++            throws Exception {
++        List<String> cmd = new ArrayList<>();
++        cmd.add(new File(c.getApplicationInfo().nativeLibraryDir, "libeasytiercore.so").getPath());
++        String[] base = {"--no-tun", "--no-listener", "--bind-device", "false", "--rpc-portal", "0",
++                "--network-name", name, "--dhcp", p.getString("cidr", "10.126.126.0/24").trim()};
++        for (String a : base) cmd.add(a);
++        for (String peer : peers.split("[\\s,，]+")) {
++            cmd.add("--peers");
++            cmd.add(resolvePeer(peer));
++        }
++        Map<String, Integer> forwards = new HashMap<>();
++        int local = FIRST_LOCAL_PORT;
++        for (String device : devices.split("[\\s,，]+")) {
++            String target = device.contains(":") ? device : device + ":5555";
++            cmd.add("--port-forward");
++            cmd.add("tcp://127.0.0.1:" + local + "/" + target);
++            forwards.put(target, local++);
++        }
++        ProcessBuilder builder = new ProcessBuilder(cmd).directory(c.getFilesDir()).redirectErrorStream(true);
++        builder.environment().put("ET_NETWORK_SECRET", p.getString("secret", ""));
++        builder.environment().put("HOME", c.getFilesDir().getPath());
++        final Process started = builder.start();
++        synchronized (EasyTier.class) {
++            LOG.setLength(0);
++            FORWARDS.clear();
++            FORWARDS.putAll(forwards);
++            process = started;
++        }
++        p.edit().putBoolean("enabled", true).apply();
++        new Thread(new Runnable() {
++            @Override
++            public void run() {
++                try (BufferedReader r = new BufferedReader(new InputStreamReader(started.getInputStream()))) {
++                    for (String line; (line = r.readLine()) != null; ) append(line);
++                } catch (Exception ignored) {
++                }
++            }
++        }).start();
++    }
++
++    /** The bundled static binary cannot use Android's DNS, so resolve tcp/udp peers here. */
++    private static String resolvePeer(String peer) throws Exception {
++        String uri = peer.contains("://") ? peer : "tcp://" + peer;
++        URI u = new URI(uri);
++        if (u.getHost() == null || !(u.getScheme().equals("tcp") || u.getScheme().equals("udp"))) return uri;
++        String ip = InetAddress.getByName(u.getHost()).getHostAddress();
++        if (ip.contains(":")) ip = "[" + ip + "]";
++        return u.getScheme() + "://" + ip + ":" + (u.getPort() > 0 ? u.getPort() : 11010);
++    }
++
++    private static void toast(final Context c, final String text) {
++        new Handler(Looper.getMainLooper()).post(new Runnable() {
++            @Override
++            public void run() {
++                Toast.makeText(c, text, Toast.LENGTH_LONG).show();
++            }
++        });
++    }
++}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
+new file mode 100644
+index 0000000..c0eb3d2
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
+@@ -0,0 +1,98 @@
++package io.github.miuzarte.scrcpyforandroid.custom;
++
++import android.app.Activity;
++import android.content.SharedPreferences;
++import android.os.Bundle;
++import android.os.Handler;
++import android.text.InputType;
++import android.view.View;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++public final class EasyTierActivity extends Activity {
++    private final Handler handler = new Handler();
++    private LinearLayout page;
++    private TextView status;
++
++    private final Runnable refresh = new Runnable() {
++        @Override
++        public void run() {
++            status.setText((EasyTier.isRunning() ? "状态：运行中\n\n" : "状态：未运行\n\n") + EasyTier.log());
++            handler.postDelayed(this, 1000);
++        }
++    };
++
++    @Override
++    protected void onCreate(Bundle state) {
++        super.onCreate(state);
++        final SharedPreferences p = EasyTier.prefs(this);
++        int pad = (int) (16 * getResources().getDisplayMetrics().density);
++        page = new LinearLayout(this);
++        page.setOrientation(LinearLayout.VERTICAL);
++        page.setPadding(pad, pad, pad, pad);
++        label("EasyTier 设置", 22);
++        final EditText name = field("网络名称", p.getString("name", ""));
++        final EditText secret = field("网络密钥", p.getString("secret", ""));
++        secret.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        final EditText peers = field("节点地址，如 tcp://地址:11010", p.getString("peers", ""));
++        final EditText devices = field("被控端虚拟 IP，如 10.126.126.1（多个用逗号分隔）", p.getString("devices", ""));
++        final EditText cidr = field("虚拟网段", p.getString("cidr", "10.126.126.0/24"));
++        Button save = new Button(this);
++        save.setText("保存");
++        save.setOnClickListener(new View.OnClickListener() {
++            @Override
++            public void onClick(View v) {
++                boolean wasOn = EasyTier.isRunning();
++                if (wasOn) EasyTier.stop(EasyTierActivity.this);
++                p.edit().putString("name", name.getText().toString())
++                        .putString("secret", secret.getText().toString())
++                        .putString("peers", peers.getText().toString())
++                        .putString("devices", devices.getText().toString())
++                        .putString("cidr", cidr.getText().toString()).apply();
++                if (wasOn) EasyTier.start(EasyTierActivity.this);
++                Toast.makeText(EasyTierActivity.this, "已保存", Toast.LENGTH_SHORT).show();
++            }
++        });
++        page.addView(save);
++        status = label("", 12);
++        status.setTextIsSelectable(true);
++        ScrollView scroll = new ScrollView(this);
++        scroll.setFitsSystemWindows(true);
++        scroll.addView(page);
++        setContentView(scroll);
++    }
++
++    private TextView label(String text, int size) {
++        TextView v = new TextView(this);
++        v.setText(text);
++        v.setTextSize(size);
++        v.setPadding(0, 24, 0, 4);
++        page.addView(v);
++        return v;
++    }
++
++    private EditText field(String title, String value) {
++        label(title, 14);
++        EditText e = new EditText(this);
++        e.setSingleLine(true);
++        e.setText(value);
++        page.addView(e);
++        return e;
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        handler.post(refresh);
++    }
++
++    @Override
++    protected void onPause() {
++        handler.removeCallbacks(refresh);
++        super.onPause();
++    }
++}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Edit.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/Edit.java
 new file mode 100644
 index 0000000..7501669
@@ -722,6 +1021,19 @@ index 0000000..57db11b
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/nativecore/DirectAdbClient.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/nativecore/DirectAdbClient.kt
+index c0eb242..4f5b775 100644
+--- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/nativecore/DirectAdbClient.kt
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/nativecore/DirectAdbClient.kt
+@@ -698,7 +698,7 @@ internal class DirectAdbConnection(
+         val tcpSocket = socket ?: throw IllegalStateException("TCP socket is null")
+ 
+         // timeoutMs 为 0 表示不超时
+-        tcpSocket.connect(InetSocketAddress(host, port), timeoutMs)
++        tcpSocket.connect(io.github.miuzarte.scrcpyforandroid.custom.EasyTier.map(host, port), timeoutMs)
+         tcpSocket.tcpNoDelay = true
+         tcpSocket.keepAlive = true
+         // 握手读阶段兜底: 至少 60s 上限, 防止无响应设备在无限连接超时模式下永久锁死连接锁;
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt
 index cad7695..614f515 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/AboutScreen.kt
@@ -770,19 +1082,53 @@ index cad7695..614f515 100644
                              .forEach { (name, repo) ->
                                  ArrowPreference(
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index bcad629..255f608 100644
+index bcad629..f821413 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-@@ -149,7 +149,7 @@ internal fun DeviceTabScreen(
+@@ -124,7 +124,7 @@ internal fun DeviceTabScreen(
+         Box(modifier = Modifier.fillMaxSize()) {
+             Scaffold(
+                 topBar = {
+-                    BlurredBar(backdrop = blurBackdrop) {
++                    androidx.compose.foundation.layout.Box {
+                         val topAppBarColor = if (blurActive) Color.Transparent else colorScheme.surface
+                         val topAppBarActions: @Composable RowScope.() -> Unit = {
+                             if (showTwoPaneSideAction) {
+@@ -148,20 +148,25 @@ internal fun DeviceTabScreen(
+                                 contentDescription = stringResource(R.string.cd_more),
                              )
                          }
-                         AdaptiveTopAppBar(
+-                        AdaptiveTopAppBar(
 -                            title = stringResource(R.string.device_title),
-+                            title = "",
-                             compact = useCompactTopAppBar,
-                             color = topAppBarColor,
-                             actions = topAppBarActions,
-@@ -390,11 +390,11 @@ internal fun DeviceTabPage(
+-                            compact = useCompactTopAppBar,
+-                            color = topAppBarColor,
+-                            actions = topAppBarActions,
+-                            scrollBehavior = scrollBehavior,
+-                        )
++                        Row(
++                            modifier = Modifier.fillMaxWidth().statusBarsPadding(),
++                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
++                        ) {
++                            topAppBarActions()
++                        }
+                     }
+                 }
+             ) { pagePadding ->
++                // without a bar there is nothing to collapse, so scrolling must not be consumed
++                androidx.compose.runtime.SideEffect { scrollBehavior.state.heightOffsetLimit = 0f }
+                 Box(modifier = if (blurActive) Modifier.layerBackdrop(blurBackdrop) else Modifier) {
+                     DeviceTabPage(
+                         viewModel = viewModel,
+-                        contentPadding = pagePadding,
++                        contentPadding =
++                            PaddingValues(
++                                top = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
++                                bottom = pagePadding.calculateBottomPadding(),
++                            ),
+                         scrollBehavior = scrollBehavior,
+                         bottomInnerPadding = pageBottomInnerPadding,
+                         twoPaneSideToggleRequest = twoPaneSideToggleRequest,
+@@ -390,11 +395,11 @@ internal fun DeviceTabPage(
      }
  
      @Composable
@@ -792,11 +1138,11 @@ index bcad629..255f608 100644
              sessionInfo?.let { DeviceStatusCardState.Streaming(it) }
                  ?: if (adbConnected) DeviceStatusCardState.Connected(connectedDeviceLabel) else DeviceStatusCardState.Disconnected
 -        DeviceStatusCard(state)
-+        DeviceStatusCard(state, asBundle.devicePreviewCardHeightDp.coerceAtLeast(120).dp, leftContent)
++        DeviceStatusCard(state, asBundle.devicePreviewCardHeightDp.coerceAtLeast(440).dp, leftContent)
      }
  
      @Composable
-@@ -536,6 +536,10 @@ internal fun DeviceTabPage(
+@@ -536,6 +541,10 @@ internal fun DeviceTabPage(
          DeviceTileList(
              devices = savedShortcuts,
              currentTarget = currentTarget,
@@ -807,7 +1153,7 @@ index bcad629..255f608 100644
              resolvedAddresses = lastResolved,
              isConnected = { device ->
                  adbConnected && currentTarget?.let { device.matchesAddress(it) } == true
-@@ -622,6 +626,9 @@ internal fun DeviceTabPage(
+@@ -622,6 +631,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -817,7 +1163,16 @@ index bcad629..255f608 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -739,6 +746,9 @@ internal fun DeviceTabPage(
+@@ -642,7 +654,7 @@ internal fun DeviceTabPage(
+         PreviewCard(
+             modifier = modifier,
+             sessionInfo = sessionInfo,
+-            previewHeightDp = asBundle.devicePreviewCardHeightDp.coerceAtLeast(120),
++            previewHeightDp = asBundle.devicePreviewCardHeightDp.coerceAtLeast(440),
+             onOpenFullscreen = ::openFullscreenControl,
+             directControlEnabled = directControlEnabled,
+             onInjectTouch = { action, pointerId, x, y, pressure, actionButton, buttons ->
+@@ -739,6 +751,9 @@ internal fun DeviceTabPage(
              onOpenAdvanced = { navigator.push(RootScreen.Advanced) },
              onStart = viewModel::startScrcpy,
              onStop = viewModel::stopScrcpy,
@@ -827,7 +1182,7 @@ index bcad629..255f608 100644
              sessionInfo = sessionInfo,
              // USB 连接时底部不显示"断开" (断开入口在设备列表条目上), 对齐无线行为
              onDisconnect =
-@@ -856,14 +866,27 @@ internal fun DeviceTabPage(
+@@ -856,14 +871,27 @@ internal fun DeviceTabPage(
              state = state,
              bottomInnerPadding = bottomInnerPadding,
          ) {
@@ -858,7 +1213,7 @@ index bcad629..255f608 100644
                  item {
                      if (sessionInfo == null) ProfilesTabRow()
                      if (useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
-@@ -874,10 +897,6 @@ internal fun DeviceTabPage(
+@@ -874,10 +902,6 @@ internal fun DeviceTabPage(
                      if (sessionInfo == null) ProfilesTabRow()
                      if (adbConnected && useTwoPaneConfigPanel) ScrcpyConfigSectionForTwoPane() else ScrcpyConfigSection()
                  }
@@ -914,7 +1269,7 @@ index 8f3476b..453a474 100644
              cmd.add("downsize_on_error=false")
          }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-index 5989128..f91128d 100644
+index 5989128..d38b355 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
 @@ -46,11 +46,16 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
@@ -947,7 +1302,7 @@ index 5989128..f91128d 100644
              runCatching {
                      Socket().use { socket ->
 -                        socket.connect(InetSocketAddress(resolved, port), timeoutMs)
-+                        socket.connect(InetSocketAddress(resolved, targetPort), timeoutMs)
++                        socket.connect(io.github.miuzarte.scrcpyforandroid.custom.EasyTier.map(resolved, targetPort), timeoutMs)
                          true
                      }
                  }
@@ -1069,6 +1424,75 @@ index c50f27f..e721fc3 100644
              )
          }
      }
+diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt
+new file mode 100644
+index 0000000..8cb284b
+--- /dev/null
++++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt
+@@ -0,0 +1,63 @@
++package io.github.miuzarte.scrcpyforandroid.widgets
++
++import android.content.Intent
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.PaddingValues
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.produceState
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import io.github.miuzarte.scrcpyforandroid.custom.EasyTier
++import io.github.miuzarte.scrcpyforandroid.custom.EasyTierActivity
++import kotlinx.coroutines.delay
++import top.yukonga.miuix.kmp.basic.ButtonDefaults
++import top.yukonga.miuix.kmp.basic.Card
++import top.yukonga.miuix.kmp.basic.Text
++import top.yukonga.miuix.kmp.basic.TextButton
++import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
++
++@Composable
++internal fun EasyTierCard(modifier: Modifier) {
++    val context = LocalContext.current
++    val running by produceState(EasyTier.isRunning()) {
++        while (true) {
++            value = EasyTier.isRunning()
++            delay(500)
++        }
++    }
++    Card(modifier = modifier, insideMargin = PaddingValues(12.dp)) {
++        Text(
++            text = if (running) "EasyTier 已开启" else "EasyTier 未开启",
++            fontSize = 13.sp,
++            fontWeight = FontWeight.Medium,
++            color = colorScheme.onSurfaceVariantSummary,
++            maxLines = 1,
++        )
++        Row(
++            modifier = Modifier.fillMaxWidth(),
++            horizontalArrangement = Arrangement.spacedBy(8.dp),
++        ) {
++            TextButton(
++                text = "设置",
++                onClick = { context.startActivity(Intent(context, EasyTierActivity::class.java)) },
++                modifier = Modifier.weight(1f),
++                insideMargin = PaddingValues(4.dp),
++            )
++            TextButton(
++                text = if (running) "关闭" else "开启",
++                onClick = { if (running) EasyTier.stop(context) else EasyTier.start(context) },
++                modifier = Modifier.weight(1f),
++                insideMargin = PaddingValues(4.dp),
++                colors =
++                    if (running) ButtonDefaults.textButtonColorsPrimary()
++                    else ButtonDefaults.textButtonColors(),
++            )
++        }
++    }
++}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
 index 4df1ea9..5cc9c41 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/ScrcpyInputSurfaceView.kt
@@ -1136,7 +1560,7 @@ index 4df1ea9..5cc9c41 100644
      private var textureSurface: Surface? = null
  
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
-index 24769b4..7a92ad1 100644
+index 24769b4..2e60f5c 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
 @@ -46,16 +46,23 @@ internal data class StatusCardSpec(
@@ -1166,7 +1590,7 @@ index 24769b4..7a92ad1 100644
              colors = defaultColors(color = spec.big.containerColor),
              pressFeedbackType = PressFeedbackType.Tilt,
              onClick = haptic::contextClick,
-@@ -91,8 +98,19 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
+@@ -91,17 +98,29 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
                  }
              }
          }
@@ -1179,13 +1603,60 @@ index 24769b4..7a92ad1 100644
 +        }
  
          Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-+            if (leftContent != null) {
-+                bigCard(Modifier.fillMaxWidth().weight(1.4f))
+-            StatusMetricCard(
+-                modifier = Modifier.fillMaxWidth().weight(1f),
+-                spec = spec.firstSmall,
+-            )
++            val compact = leftContent != null
++            val cardModifier = Modifier.fillMaxWidth().weight(1f)
++            if (compact) {
++                // four cards of the same size and style beside the device screen
++                StatusMetricCard(cardModifier, StatusSmallCardSpec("连接", spec.big.title), true)
 +                Spacer(Modifier.height(UiSpacing.PageItem))
 +            }
-             StatusMetricCard(
-                 modifier = Modifier.fillMaxWidth().weight(1f),
-                 spec = spec.firstSmall,
++            StatusMetricCard(cardModifier, spec.firstSmall, compact)
+             Spacer(Modifier.height(UiSpacing.PageItem))
+-            StatusMetricCard(
+-                modifier = Modifier.fillMaxWidth().weight(1f),
+-                spec = spec.secondSmall,
+-            )
++            StatusMetricCard(cardModifier, spec.secondSmall, compact)
++            if (compact) {
++                Spacer(Modifier.height(UiSpacing.PageItem))
++                EasyTierCard(cardModifier)
++            }
+         }
+     }
+ }
+@@ -110,24 +129,25 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
+ private fun StatusMetricCard(
+     modifier: Modifier,
+     spec: StatusSmallCardSpec,
++    compact: Boolean = false,
+ ) {
+     val haptic = LocalHapticFeedback.current
+ 
+     Card(
+         modifier = modifier,
+-        insideMargin = PaddingValues(UiSpacing.Large),
++        insideMargin = PaddingValues(if (compact) 12.dp else UiSpacing.Large),
+         pressFeedbackType = PressFeedbackType.Tilt,
+         onClick = haptic::contextClick,
+     ) {
+         Text(
+             text = spec.title,
+-            fontSize = 15.sp,
++            fontSize = if (compact) 13.sp else 15.sp,
+             fontWeight = FontWeight.Medium,
+             color = colorScheme.onSurfaceVariantSummary,
+         )
+         Text(
+             text = spec.value,
+-            fontSize = 24.sp,
++            fontSize = if (compact) 18.sp else 24.sp,
+             fontWeight = FontWeight.SemiBold,
+             color = colorScheme.onSurface,
+             maxLines = 1,
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
 index d57618d..58ef18f 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
