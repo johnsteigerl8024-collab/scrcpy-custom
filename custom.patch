@@ -559,10 +559,10 @@ index 0000000..b3b602b
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
 new file mode 100644
-index 0000000..f2ad92a
+index 0000000..61f4ba5
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,299 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.content.Context;
@@ -751,8 +751,8 @@ index 0000000..f2ad92a
 +        nativeDir = c.getApplicationInfo().nativeLibraryDir;
 +        subnet = p.getString("cidr", "").trim();
 +        if (subnet.isEmpty()) subnet = "10.126.126.0/24";
-+        StringBuilder toml = new StringBuilder("instance_name = \"app\"\ndhcp = ")
-+                .append(quote(subnet)).append("\nlisteners = []\n")
++        StringBuilder toml = new StringBuilder("instance_name = \"app\"\n")
++                .append(addressLine(subnet)).append("\nlisteners = []\n")
 +                .append("[network_identity]\nnetwork_name = ").append(quote(name))
 +                .append("\nnetwork_secret = ").append(quote(p.getString("secret", ""))).append('\n');
 +        for (String peer : peers.split("[\\s,，]+")) {
@@ -794,6 +794,20 @@ index 0000000..f2ad92a
 +                }
 +            }
 +        }).start();
++    }
++
++    /** A network address (10.1.1.0/24) means DHCP in it; a host address is used as our own IP. */
++    private static String addressLine(String cidr) throws Exception {
++        String[] parts = cidr.split("/");
++        if (parts.length != 2 || !parts[0].matches("[0-9]+(\\.[0-9]+){3}") || !parts[1].matches("[0-9]{1,2}")) {
++            throw new IllegalArgumentException("虚拟网段格式应类似 10.10.10.0/24");
++        }
++        int bits = Integer.parseInt(parts[1]);
++        byte[] a = InetAddress.getByName(parts[0]).getAddress();
++        int ip = 0;
++        for (byte b : a) ip = ip << 8 | (b & 0xff);
++        boolean isNetwork = bits >= 32 || (ip << bits) == 0;
++        return isNetwork ? "dhcp = " + quote(cidr) : "ipv4 = " + quote(cidr);
 +    }
 +
 +    private static String quote(String v) {
