@@ -559,10 +559,10 @@ index 0000000..b3b602b
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
 new file mode 100644
-index 0000000..a0d0b9d
+index 0000000..f3605a1
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,338 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.content.Context;
@@ -711,6 +711,25 @@ index 0000000..a0d0b9d
 +        return true;
 +    }
 +
++    /** One line per node: how it is reached (p2p or relayed) and the latency. Blocking. */
++    public static String nodes() {
++        if (!isRunning()) return "";
++        try {
++            JSONArray list = new JSONArray(cli("-o", "json", "peer", "list"));
++            StringBuilder out = new StringBuilder("节点连接：\n");
++            for (int i = 0; i < list.length(); i++) {
++                JSONObject n = list.getJSONObject(i);
++                if ("Local".equals(n.optString("cost"))) continue;
++                out.append(n.optString("ipv4")).append("  ").append(n.optString("hostname"))
++                        .append("  ").append(n.optString("cost")).append("  ").append(n.optString("lat_ms"))
++                        .append(" ms  ").append(n.optString("tunnel_proto")).append('\n');
++            }
++            return out.append('\n').toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
 +    private static String cli(String... args) throws Exception {
 +        List<String> cmd = new ArrayList<>();
 +        cmd.add(new File(nativeDir, "libeasytiercli.so").getPath());
@@ -770,7 +789,7 @@ index 0000000..a0d0b9d
 +        subnet = p.getString("cidr", "").trim();
 +        if (subnet.isEmpty()) subnet = "10.126.126.0/24";
 +        StringBuilder toml = new StringBuilder("instance_name = \"app\"\n")
-+                .append(addressLine(subnet)).append("\nlisteners = []\n")
++                .append(addressLine(subnet)).append("\nlisteners = [\"tcp://0.0.0.0:0\", \"udp://0.0.0.0:0\"]\n")
 +                .append("[network_identity]\nnetwork_name = ").append(quote(name))
 +                .append("\nnetwork_secret = ").append(quote(p.getString("secret", ""))).append('\n');
 +        for (String peer : peers.split("[\\s,，]+")) {
@@ -778,7 +797,9 @@ index 0000000..a0d0b9d
 +                toml.append("[[peer]]\nuri = ").append(quote(uri)).append('\n');
 +            }
 +        }
-+        toml.append("[flags]\nno_tun = true\nbind_device = false\nenable_kcp_proxy = true\n");
++        toml.append("[flags]\nno_tun = true\nbind_device = false\nenable_kcp_proxy = true\n"
++                + "enable_quic_proxy = true\nlatency_first = true\nmulti_thread = true\n"
++                + "enable_ipv6 = false\nneed_p2p = true\n");
 +        // a config file, not flags: only then can forwards be added while running
 +        File config = new File(c.getFilesDir(), "easytier.toml");
 +        try (Writer w = new OutputStreamWriter(new FileOutputStream(config), "UTF-8")) {
@@ -882,10 +903,10 @@ index 0000000..a0d0b9d
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
 new file mode 100644
-index 0000000..59bebb6
+index 0000000..89ef2e5
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,152 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.app.Activity;
@@ -905,12 +926,27 @@ index 0000000..59bebb6
 +    private final Handler handler = new Handler();
 +    private LinearLayout page;
 +    private TextView status;
++    private boolean visible;
 +
 +    private final Runnable refresh = new Runnable() {
 +        @Override
 +        public void run() {
-+            status.setText((EasyTier.isRunning() ? "状态：运行中\n\n" : "状态：未运行\n\n") + EasyTier.log());
-+            handler.postDelayed(this, 1000);
++            final Runnable again = this;
++            new Thread(new Runnable() {
++                @Override
++                public void run() {
++                    final String text = (EasyTier.isRunning() ? "状态：运行中\n\n" : "状态：未运行\n\n")
++                            + EasyTier.nodes() + EasyTier.log();
++                    handler.post(new Runnable() {
++                        @Override
++                        public void run() {
++                            if (!visible) return;
++                            status.setText(text);
++                            handler.postDelayed(again, 2000);
++                        }
++                    });
++                }
++            }).start();
 +        }
 +    };
 +
@@ -1012,11 +1048,13 @@ index 0000000..59bebb6
 +    @Override
 +    protected void onResume() {
 +        super.onResume();
++        visible = true;
 +        handler.post(refresh);
 +    }
 +
 +    @Override
 +    protected void onPause() {
++        visible = false;
 +        handler.removeCallbacks(refresh);
 +        super.onPause();
 +    }
