@@ -45,11 +45,12 @@ jobs:
         run: |
           curl -fsSL -o et.zip https://github.com/EasyTier/EasyTier/releases/download/v2.7.2/easytier-linux-aarch64-v2.7.2.zip
           echo "61e122eb92a778f8128629ebf4e606ba9f16adf1ca734e0b8a120cef0cd22234  et.zip" | sha256sum -c
-          unzip -j et.zip '*/easytier-core' -d etbin
+          unzip -j et.zip '*/easytier-core' '*/easytier-cli' -d etbin
           sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl
-          upx -d etbin/easytier-core
+          upx -d etbin/easytier-core etbin/easytier-cli
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp etbin/easytier-core app/src/main/jniLibs/arm64-v8a/libeasytiercore.so
+          cp etbin/easytier-cli app/src/main/jniLibs/arm64-v8a/libeasytiercli.so
           rm -rf et.zip etbin
 
       - name: Signing key
