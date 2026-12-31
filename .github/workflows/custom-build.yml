@@ -1,3 +1,4 @@
+# Automatic arm64 APK build for the EasyTier connection fix
 name: custom-build
 
 on:
