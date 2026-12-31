@@ -562,7 +562,7 @@ new file mode 100644
 index 0000000..61f4ba5
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,316 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.content.Context;
@@ -659,22 +659,39 @@ index 0000000..61f4ba5
 +        return new InetSocketAddress(host, port);
 +    }
 +
++    private static final List<String> ROUTES = new ArrayList<>();
++    private static long routesLoadedAt;
++
 +    /** True if the address belongs to the virtual network or a subnet a node shares. */
 +    private static boolean inNetwork(String host) throws Exception {
 +        if (contains(subnet, host)) return true;
-+        for (int attempt = 0; attempt < 12; attempt++) {
-+            JSONArray routes = new JSONArray(cli("-o", "json", "route", "list"));
-+            boolean hasRemote = false;
-+            for (int i = 0; i < routes.length(); i++) {
-+                JSONObject route = routes.getJSONObject(i);
-+                if (!"Local".equals(route.optString("next_hop_hostname"))) hasRemote = true;
-+                if (contains(route.optString("ipv4"), host)) return true;
-+                for (String cidr : route.optString("proxy_cidrs").split("[\\s,]+")) {
-+                    if (contains(cidr, host)) return true;
++        List<String> snapshot;
++        synchronized (EasyTier.class) {
++            // Route discovery is on the connection path. Never poll/sleep here: a missing
++            // route must not add up to six seconds to every ADB connection attempt.
++            if (System.currentTimeMillis() - routesLoadedAt > 3000) {
++                List<String> fresh = new ArrayList<>();
++                try {
++                    JSONArray routes = new JSONArray(cli("-o", "json", "route", "list"));
++                    for (int i = 0; i < routes.length(); i++) {
++                        JSONObject route = routes.getJSONObject(i);
++                        String ipv4 = route.optString("ipv4");
++                        if (!ipv4.isEmpty()) fresh.add(ipv4);
++                        for (String cidr : route.optString("proxy_cidrs").split("[\\s,]+")) {
++                            if (!cidr.isEmpty()) fresh.add(cidr);
++                        }
++                    }
++                    ROUTES.clear();
++                    ROUTES.addAll(fresh);
++                } catch (Exception e) {
++                    append("读取 EasyTier 路由失败: " + e);
 +                }
++                routesLoadedAt = System.currentTimeMillis();
 +            }
-+            if (hasRemote) return false;
-+            Thread.sleep(500); // just started: peers are not listed yet
++            snapshot = new ArrayList<>(ROUTES);
++        }
++        for (String cidr : snapshot) {
++            if (contains(cidr, host)) return true;
 +        }
 +        return false;
 +    }
