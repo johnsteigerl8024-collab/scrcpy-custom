@@ -559,10 +559,10 @@ index 0000000..b3b602b
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
 new file mode 100644
-index 0000000..adefa63
+index 0000000..f2ad92a
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,285 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.content.Context;
@@ -602,6 +602,7 @@ index 0000000..adefa63
 +    private static Process process;
 +    private static boolean starting;
 +    private static String nativeDir;
++    private static String subnet;
 +    private static int rpcPort;
 +    private static int nextLocalPort = FIRST_LOCAL_PORT;
 +
@@ -660,6 +661,7 @@ index 0000000..adefa63
 +
 +    /** True if the address belongs to the virtual network or a subnet a node shares. */
 +    private static boolean inNetwork(String host) throws Exception {
++        if (contains(subnet, host)) return true;
 +        for (int attempt = 0; attempt < 12; attempt++) {
 +            JSONArray routes = new JSONArray(cli("-o", "json", "route", "list"));
 +            boolean hasRemote = false;
@@ -747,7 +749,10 @@ index 0000000..adefa63
 +
 +    private static void launch(Context c, SharedPreferences p, String name, String peers) throws Exception {
 +        nativeDir = c.getApplicationInfo().nativeLibraryDir;
-+        StringBuilder toml = new StringBuilder("instance_name = \"app\"\ndhcp = true\nlisteners = []\n")
++        subnet = p.getString("cidr", "").trim();
++        if (subnet.isEmpty()) subnet = "10.126.126.0/24";
++        StringBuilder toml = new StringBuilder("instance_name = \"app\"\ndhcp = ")
++                .append(quote(subnet)).append("\nlisteners = []\n")
 +                .append("[network_identity]\nnetwork_name = ").append(quote(name))
 +                .append("\nnetwork_secret = ").append(quote(p.getString("secret", ""))).append('\n');
 +        for (String peer : peers.split("[\\s,，]+")) {
@@ -845,10 +850,10 @@ index 0000000..adefa63
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
 new file mode 100644
-index 0000000..7605439
+index 0000000..59bebb6
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,135 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.app.Activity;
@@ -903,6 +908,7 @@ index 0000000..7605439
 +            }
 +        });
 +        page.addView(add);
++        final EditText cidr = field("虚拟网段", p.getString("cidr", "10.126.126.0/24"));
 +        Button save = new Button(this);
 +        save.setText("保存");
 +        save.setOnClickListener(new View.OnClickListener() {
@@ -918,7 +924,8 @@ index 0000000..7605439
 +                }
 +                p.edit().putString("name", name.getText().toString())
 +                        .putString("secret", secret.getText().toString())
-+                        .putString("peers", list.toString()).apply();
++                        .putString("peers", list.toString())
++                        .putString("cidr", cidr.getText().toString()).apply();
 +                if (wasOn) EasyTier.start(EasyTierActivity.this);
 +                Toast.makeText(EasyTierActivity.this, "已保存", Toast.LENGTH_SHORT).show();
 +            }
