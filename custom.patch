@@ -559,10 +559,10 @@ index 0000000..b3b602b
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
 new file mode 100644
-index 0000000..61f4ba5
+index 0000000..a0d0b9d
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTier.java
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,317 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.content.Context;
@@ -585,8 +585,11 @@ index 0000000..61f4ba5
 +import java.net.URL;
 +import java.net.InetAddress;
 +import java.net.InetSocketAddress;
++import java.net.InterfaceAddress;
++import java.net.NetworkInterface;
 +import java.net.URI;
 +import java.util.ArrayList;
++import java.util.Collections;
 +import java.util.HashMap;
 +import java.util.List;
 +import java.util.Map;
@@ -641,7 +644,7 @@ index 0000000..61f4ba5
 +            if (local != null) return new InetSocketAddress("127.0.0.1", local);
 +        }
 +        try {
-+            if (host.matches("[0-9]+(\\.[0-9]+){3}") && !host.startsWith("127.") && inNetwork(host)) {
++            if (host.matches("[0-9]+(\\.[0-9]+){3}") && !host.startsWith("127.") && !onLocalNetwork(host) && inNetwork(host)) {
 +                synchronized (EasyTier.class) {
 +                    Integer local = FORWARDS.get(target);
 +                    if (local == null) {
@@ -659,39 +662,37 @@ index 0000000..61f4ba5
 +        return new InetSocketAddress(host, port);
 +    }
 +
-+    private static final List<String> ROUTES = new ArrayList<>();
-+    private static long routesLoadedAt;
++    /**
++     * True if the phone is directly on that network (Wi-Fi, hotspot, cable). A shared subnet
++     * also lists the home LAN, and sending LAN traffic through EasyTier only makes it slow.
++     */
++    private static boolean onLocalNetwork(String host) throws Exception {
++        for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
++            String n = nic.getName();
++            if (!(n.startsWith("wlan") || n.startsWith("eth") || n.startsWith("ap") || n.startsWith("swlan"))) continue;
++            for (InterfaceAddress a : nic.getInterfaceAddresses()) {
++                if (contains(a.getAddress().getHostAddress() + "/" + a.getNetworkPrefixLength(), host)) return true;
++            }
++        }
++        return false;
++    }
 +
 +    /** True if the address belongs to the virtual network or a subnet a node shares. */
 +    private static boolean inNetwork(String host) throws Exception {
 +        if (contains(subnet, host)) return true;
-+        List<String> snapshot;
-+        synchronized (EasyTier.class) {
-+            // Route discovery is on the connection path. Never poll/sleep here: a missing
-+            // route must not add up to six seconds to every ADB connection attempt.
-+            if (System.currentTimeMillis() - routesLoadedAt > 3000) {
-+                List<String> fresh = new ArrayList<>();
-+                try {
-+                    JSONArray routes = new JSONArray(cli("-o", "json", "route", "list"));
-+                    for (int i = 0; i < routes.length(); i++) {
-+                        JSONObject route = routes.getJSONObject(i);
-+                        String ipv4 = route.optString("ipv4");
-+                        if (!ipv4.isEmpty()) fresh.add(ipv4);
-+                        for (String cidr : route.optString("proxy_cidrs").split("[\\s,]+")) {
-+                            if (!cidr.isEmpty()) fresh.add(cidr);
-+                        }
-+                    }
-+                    ROUTES.clear();
-+                    ROUTES.addAll(fresh);
-+                } catch (Exception e) {
-+                    append("读取 EasyTier 路由失败: " + e);
++        for (int attempt = 0; attempt < 12; attempt++) {
++            JSONArray routes = new JSONArray(cli("-o", "json", "route", "list"));
++            boolean hasRemote = false;
++            for (int i = 0; i < routes.length(); i++) {
++                JSONObject route = routes.getJSONObject(i);
++                if (!"Local".equals(route.optString("next_hop_hostname"))) hasRemote = true;
++                if (contains(route.optString("ipv4"), host)) return true;
++                for (String cidr : route.optString("proxy_cidrs").split("[\\s,]+")) {
++                    if (contains(cidr, host)) return true;
 +                }
-+                routesLoadedAt = System.currentTimeMillis();
 +            }
-+            snapshot = new ArrayList<>(ROUTES);
-+        }
-+        for (String cidr : snapshot) {
-+            if (contains(cidr, host)) return true;
++            if (hasRemote) return false;
++            Thread.sleep(500); // just started: peers are not listed yet
 +        }
 +        return false;
 +    }
@@ -777,7 +778,7 @@ index 0000000..61f4ba5
 +                toml.append("[[peer]]\nuri = ").append(quote(uri)).append('\n');
 +            }
 +        }
-+        toml.append("[flags]\nno_tun = true\nbind_device = false\n");
++        toml.append("[flags]\nno_tun = true\nbind_device = false\nenable_kcp_proxy = true\n");
 +        // a config file, not flags: only then can forwards be added while running
 +        File config = new File(c.getFilesDir(), "easytier.toml");
 +        try (Writer w = new OutputStreamWriter(new FileOutputStream(config), "UTF-8")) {
@@ -1461,40 +1462,25 @@ index 8f3476b..453a474 100644
              cmd.add("downsize_on_error=false")
          }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-index 5989128..d38b355 100644
+index 5989128..4dfe94f 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/services/DeviceAdbConnectionCoordinator.kt
-@@ -46,11 +46,16 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
- 
-     suspend fun connectWithTimeout(host: String, port: Int, timeoutMs: Long) {
-         withContext(Dispatchers.IO) {
--            val resolved = resolveHost(host)
-+            val target = io.github.miuzarte.scrcpyforandroid.custom.CfRedirect.resolve(host, port)
-+            val resolved = target.hostString
-+            val targetPort = target.port
-             // 不使用 withTimeout 包裹, 因为 Java 阻塞 Socket 无法被协程取消中断
+@@ -51,6 +51,9 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
              // 超时由 socket.connect(address, timeoutMs) 自身控制, 取消由
              // NativeAdbService.cancelPendingConnect() 处理
--            adbService.connect(resolved, port, timeout = timeoutMs.milliseconds)
-+            adbService.connect(resolved, targetPort, timeout = timeoutMs.milliseconds)
+             adbService.connect(resolved, port, timeout = timeoutMs.milliseconds)
 +            // MIUI blocks the shell from reading the clipboard while this setting is on.
 +            // A failure here must not fail the connection.
 +            runCatching { adbService.shell("settings put secure mi_lab_ai_clipboard_enable 0") }
          }
      }
  
-@@ -211,10 +216,12 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
- 
-     suspend fun probeTcpReachable(host: String, port: Int, timeoutMs: Int): Boolean {
-         return withContext(Dispatchers.IO) {
--            val resolved = resolveHost(host)
-+            val target = io.github.miuzarte.scrcpyforandroid.custom.CfRedirect.resolve(host, port)
-+            val resolved = target.hostString
-+            val targetPort = target.port
+@@ -214,7 +217,7 @@ internal class DeviceAdbConnectionCoordinator(private val adbService: NativeAdbS
+             val resolved = resolveHost(host)
              runCatching {
                      Socket().use { socket ->
 -                        socket.connect(InetSocketAddress(resolved, port), timeoutMs)
-+                        socket.connect(io.github.miuzarte.scrcpyforandroid.custom.EasyTier.map(resolved, targetPort), timeoutMs)
++                        socket.connect(io.github.miuzarte.scrcpyforandroid.custom.EasyTier.map(resolved, port), timeoutMs)
                          true
                      }
                  }
@@ -1850,18 +1836,9 @@ index 24769b4..2e60f5c 100644
              color = colorScheme.onSurface,
              maxLines = 1,
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
-index d57618d..58ef18f 100644
+index d57618d..46d1684 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/VirtualButtons.kt
-@@ -583,7 +583,7 @@ class VirtualButtonBar(
-             colors =
-                 ButtonDefaults.buttonColors(
-                     color = colorScheme.primary,
--                    disabledColor = colorScheme.primary.copy(alpha = 0.35f),
-+                    disabledColor = androidx.compose.ui.graphics.Color(0xFFBDBDBD),
-                 ),
-             insideMargin = PaddingValues(0.dp),
-         ) {
 @@ -907,7 +907,7 @@ class VirtualButtonBar(
              modifier = modifier.fillMaxSize(),
              onClick = {
