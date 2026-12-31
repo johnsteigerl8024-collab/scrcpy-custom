@@ -2,6 +2,9 @@ name: custom-build
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/easytier-connection-stall
 
 jobs:
   build:
@@ -53,8 +56,9 @@ jobs:
           cp etbin/easytier-cli app/src/main/jniLibs/arm64-v8a/libeasytiercli.so
           rm -rf et.zip etbin
 
-      - name: Signing key
-        run: echo "${{ secrets.SIGNING_KEY_BASE64 }}" | base64 -d > "$RELEASE_STORE_FILE"
+      - name: Generate temporary signing key
+        run: |
+          keytool -genkeypair -v -keystore "$RELEASE_STORE_FILE" -storepass "$RELEASE_STORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" -keypass "$RELEASE_KEY_PASSWORD" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Scrcpy Custom, OU=Android, O=Local Build, L=Unknown, ST=Unknown, C=US"
 
       - name: Build arm64 APK
         run: chmod +x gradlew && ./gradlew assembleRelease -PabiList=arm64-v8a
