@@ -903,10 +903,10 @@ index 0000000..f3605a1
 +}
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
 new file mode 100644
-index 0000000..89ef2e5
+index 0000000..82a7fb7
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/custom/EasyTierActivity.java
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,177 @@
 +package io.github.miuzarte.scrcpyforandroid.custom;
 +
 +import android.app.Activity;
@@ -927,6 +927,7 @@ index 0000000..89ef2e5
 +    private LinearLayout page;
 +    private TextView status;
 +    private boolean visible;
++    private Button toggle;
 +
 +    private final Runnable refresh = new Runnable() {
 +        @Override
@@ -942,6 +943,7 @@ index 0000000..89ef2e5
 +                        public void run() {
 +                            if (!visible) return;
 +                            status.setText(text);
++                            toggle.setText(EasyTier.isRunning() ? "关闭" : "开启");
 +                            handler.postDelayed(again, 2000);
 +                        }
 +                    });
@@ -979,11 +981,9 @@ index 0000000..89ef2e5
 +        final EditText cidr = field("虚拟网段", p.getString("cidr", "10.126.126.0/24"));
 +        Button save = new Button(this);
 +        save.setText("保存");
-+        save.setOnClickListener(new View.OnClickListener() {
++        final Runnable store = new Runnable() {
 +            @Override
-+            public void onClick(View v) {
-+                boolean wasOn = EasyTier.isRunning();
-+                if (wasOn) EasyTier.stop(EasyTierActivity.this);
++            public void run() {
 +                StringBuilder list = new StringBuilder();
 +                for (int i = 0; i < peers.getChildCount(); i++) {
 +                    LinearLayout row = (LinearLayout) peers.getChildAt(i);
@@ -994,11 +994,36 @@ index 0000000..89ef2e5
 +                        .putString("secret", secret.getText().toString())
 +                        .putString("peers", list.toString())
 +                        .putString("cidr", cidr.getText().toString()).apply();
++            }
++        };
++        save.setOnClickListener(new View.OnClickListener() {
++            @Override
++            public void onClick(View v) {
++                boolean wasOn = EasyTier.isRunning();
++                if (wasOn) EasyTier.stop(EasyTierActivity.this);
++                store.run();
 +                if (wasOn) EasyTier.start(EasyTierActivity.this);
 +                Toast.makeText(EasyTierActivity.this, "已保存", Toast.LENGTH_SHORT).show();
 +            }
 +        });
-+        page.addView(save);
++        toggle = new Button(this);
++        toggle.setText(EasyTier.isRunning() ? "关闭" : "开启");
++        toggle.setOnClickListener(new View.OnClickListener() {
++            @Override
++            public void onClick(View v) {
++                if (EasyTier.isRunning()) {
++                    EasyTier.stop(EasyTierActivity.this);
++                    toggle.setText("开启");
++                } else {
++                    store.run(); // start with what is on screen
++                    EasyTier.start(EasyTierActivity.this);
++                }
++            }
++        });
++        LinearLayout buttons = new LinearLayout(this);
++        buttons.addView(save, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
++        buttons.addView(toggle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
++        page.addView(buttons);
 +        status = label("", 12);
 +        status.setTextIsSelectable(true);
 +        ScrollView scroll = new ScrollView(this);
@@ -1313,7 +1338,7 @@ index cad7695..614f515 100644
                              .forEach { (name, repo) ->
                                  ArrowPreference(
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
-index bcad629..f821413 100644
+index bcad629..670751e 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/pages/DeviceTabScreen.kt
 @@ -124,7 +124,7 @@ internal fun DeviceTabScreen(
@@ -1369,7 +1394,7 @@ index bcad629..f821413 100644
              sessionInfo?.let { DeviceStatusCardState.Streaming(it) }
                  ?: if (adbConnected) DeviceStatusCardState.Connected(connectedDeviceLabel) else DeviceStatusCardState.Disconnected
 -        DeviceStatusCard(state)
-+        DeviceStatusCard(state, asBundle.devicePreviewCardHeightDp.coerceAtLeast(440).dp, leftContent)
++        DeviceStatusCard(state, ((asBundle.devicePreviewCardHeightDp.coerceAtLeast(440) - 36) * 2 / 3 + 36).dp, leftContent)
      }
  
      @Composable
@@ -1399,7 +1424,7 @@ index bcad629..f821413 100644
              modifier = modifier,
              sessionInfo = sessionInfo,
 -            previewHeightDp = asBundle.devicePreviewCardHeightDp.coerceAtLeast(120),
-+            previewHeightDp = asBundle.devicePreviewCardHeightDp.coerceAtLeast(440),
++            previewHeightDp = ((asBundle.devicePreviewCardHeightDp.coerceAtLeast(440) - 36) * 2 / 3 + 36),
              onOpenFullscreen = ::openFullscreenControl,
              directControlEnabled = directControlEnabled,
              onInjectTouch = { action, pointerId, x, y, pressure, actionButton, buttons ->
@@ -1642,10 +1667,10 @@ index c50f27f..e721fc3 100644
      }
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt
 new file mode 100644
-index 0000000..8cb284b
+index 0000000..23c2500
 --- /dev/null
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/EasyTierCard.kt
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,65 @@
 +package io.github.miuzarte.scrcpyforandroid.widgets
 +
 +import android.content.Intent
@@ -1679,7 +1704,7 @@ index 0000000..8cb284b
 +            delay(500)
 +        }
 +    }
-+    Card(modifier = modifier, insideMargin = PaddingValues(12.dp)) {
++    Card(modifier = modifier, insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
 +        Text(
 +            text = if (running) "EasyTier 已开启" else "EasyTier 未开启",
 +            fontSize = 13.sp,
@@ -1695,13 +1720,15 @@ index 0000000..8cb284b
 +                text = "设置",
 +                onClick = { context.startActivity(Intent(context, EasyTierActivity::class.java)) },
 +                modifier = Modifier.weight(1f),
-+                insideMargin = PaddingValues(4.dp),
++                insideMargin = PaddingValues(2.dp),
++                minHeight = 32.dp,
 +            )
 +            TextButton(
 +                text = if (running) "关闭" else "开启",
 +                onClick = { if (running) EasyTier.stop(context) else EasyTier.start(context) },
 +                modifier = Modifier.weight(1f),
-+                insideMargin = PaddingValues(4.dp),
++                insideMargin = PaddingValues(2.dp),
++                minHeight = 32.dp,
 +                colors =
 +                    if (running) ButtonDefaults.textButtonColorsPrimary()
 +                    else ButtonDefaults.textButtonColors(),
@@ -1776,7 +1803,7 @@ index 4df1ea9..5cc9c41 100644
      private var textureSurface: Surface? = null
  
 diff --git a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
-index 24769b4..2e60f5c 100644
+index 24769b4..e4c65e7 100644
 --- a/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
 +++ b/app/src/main/java/io/github/miuzarte/scrcpyforandroid/widgets/StatusCardModels.kt
 @@ -46,16 +46,23 @@ internal data class StatusCardSpec(
@@ -1844,7 +1871,7 @@ index 24769b4..2e60f5c 100644
          }
      }
  }
-@@ -110,24 +129,25 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
+@@ -110,24 +129,27 @@ internal fun StatusCardLayout(spec: StatusCardSpec) {
  private fun StatusMetricCard(
      modifier: Modifier,
      spec: StatusSmallCardSpec,
@@ -1855,7 +1882,9 @@ index 24769b4..2e60f5c 100644
      Card(
          modifier = modifier,
 -        insideMargin = PaddingValues(UiSpacing.Large),
-+        insideMargin = PaddingValues(if (compact) 12.dp else UiSpacing.Large),
++        insideMargin =
++            if (compact) PaddingValues(horizontal = 12.dp, vertical = 6.dp)
++            else PaddingValues(UiSpacing.Large),
          pressFeedbackType = PressFeedbackType.Tilt,
          onClick = haptic::contextClick,
      ) {
